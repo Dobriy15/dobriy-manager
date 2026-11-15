@@ -1,0 +1,11 @@
+.env
+.venv
+venv
+.idea
+.git
+data
+bot.log
+bot.log.*
+*.bak
+__pycache__
+*.pyc
