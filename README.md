@@ -1,8 +1,10 @@
 # tg-channel-join-bot
 
-Telegram bot that automatically approves join requests to a private channel.
+Telegram bot that automatically approves join requests to a private channel and moderates the channel's discussion group.
 
 ## Features
+
+### Join requests
 
 - When someone requests to join the channel, the bot DMs them a welcome video note and a message with a link button.
 - After a configurable delay (3 minutes by default) the request is approved automatically.
@@ -10,28 +12,68 @@ Telegram bot that automatically approves join requests to a private channel.
 - Approval works even if the user has disabled video notes or blocked the bot.
 - A user who left the channel and requests to join again is handled as a new one.
 - Pending approvals and statistics are stored in SQLite and survive restarts.
-- Admin commands `/start` and `/stats`: requests, approvals and leaves for today, week, month and all time.
-- Send the bot a video note as an admin to get its `file_id` for `.env`.
+
+### Group moderation
+
+Applies to regular members only. Group admins, bot admins (`ADMIN_IDS`), anonymous admins and posts from the linked channel are never touched.
+
+- **Links**: messages with links are deleted. This covers plain and hidden links, `t.me/...` without a scheme, links in captions, inline buttons and forwards from other channels. Links listed in `ALLOWED_LINKS` and `KICK_URL` are allowed.
+- **Stop words**: messages containing a stop word are deleted. Matching ignores case and punctuation and catches Latin look-alike letters mixed into Cyrillic words.
+- **Flood**: more than `FLOOD_MESSAGES` messages in `FLOOD_SECONDS`, or the same text 3 times in a minute, gets the messages deleted and the user muted.
+- **Repeat offenders**: 3 deleted messages within an hour lead to a mute.
+- **Escalating mutes**: 10 minutes, then 1 hour, then 24 hours. The counter resets after 24 hours.
+- **Posting as a channel**: messages sent on behalf of another channel are deleted and that channel is banned from the group.
+- Edited messages are checked too.
+
+### Admin commands (private chat with the bot)
+
+| Command | Description |
+|---|---|
+| `/start` | Admin panel |
+| `/stats` | Requests, approvals, leaves and moderation stats for today, week, month and all time |
+| `/words` | List stop words |
+| `/addword <phrase>` | Add a stop word |
+| `/delword <phrase>` | Remove a stop word |
+
+Send the bot a video note as an admin to get its `file_id` for `.env`.
 
 ## Stack
 
 Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21 (long polling, AIORateLimiter), SQLite, Docker.
 
+## Project structure
+
+| File | Purpose |
+|---|---|
+| `bot.py` | Entry point: logging, handlers, startup and shutdown |
+| `config.py` | Settings from `.env` |
+| `storage.py` | SQLite: stats, pending approvals, stop words, mute strikes |
+| `join_requests.py` | Join request handling and delayed approval |
+| `moderation.py` | Group moderation |
+| `admin.py` | Admin commands and stats |
+| `import_log_stats.py` | Imports stats from old log files |
+
 ## Setup
 
-1. Create a bot with [@BotFather](https://t.me/BotFather) and add it to the channel as an admin with the "Add members" permission.
-2. Copy `.env.example` to `.env` and fill it in:
+1. Create a bot with [@BotFather](https://t.me/BotFather).
+2. Add it as an admin:
+   - to the **channel**, with the "Add members" permission;
+   - to the **discussion group**, with the "Delete messages" and "Ban users" permissions.
+3. Copy `.env.example` to `.env` and fill it in:
 
    | Variable | Description |
    |---|---|
    | `BOT_TOKEN` | Bot token |
    | `CHANNEL_ID` | Channel id (`-100...`) |
    | `ADMIN_IDS` | Comma-separated admin user ids |
-   | `KICK_URL` | URL for the button in the welcome message |
+   | `KICK_URL` | URL for the button in the welcome message. Always allowed in the group |
    | `VIDEO_NOTE_FILE_ID` | Video note `file_id` (optional) |
    | `APPROVE_DELAY_SECONDS` | Approval delay in seconds, default 180 |
+   | `GROUP_ID` | Group to moderate (optional). Defaults to the channel's linked discussion group |
+   | `ALLOWED_LINKS` | Comma-separated link prefixes anyone may post, e.g. `youtube.com/@me,t.me/mychannel` |
+   | `FLOOD_MESSAGES` / `FLOOD_SECONDS` | Flood threshold, default 5 messages per 10 seconds |
 
-3. Run:
+4. Run:
 
    ```bash
    docker compose up -d --build
@@ -39,6 +81,8 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21 (long po
    ```
 
    Without Docker: `pip install -r requirements.txt && python bot.py`
+
+On startup the bot logs whether moderation is active. If permissions are missing in the group, the bot warns in the log and in `/stats`, and re-checks automatically when its permissions change.
 
 The database and logs are stored in `data/`. Logs are rotated (10 MB x 5 files).
 
