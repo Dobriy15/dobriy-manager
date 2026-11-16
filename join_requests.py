@@ -7,7 +7,7 @@ from telegram import Bot, ChatMember, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import ContextTypes
 
-from config import APPROVE_ATTEMPTS, APPROVE_DELAY, CHANNEL_ID, KICK_URL, VIDEO_NOTE_FILE_ID
+from config import APPROVE_ATTEMPTS, CHANNEL_ID, KICK_URL, VIDEO_NOTE_FILE_ID
 from storage import Storage
 
 logger = logging.getLogger("joinbot")
@@ -30,13 +30,20 @@ class JoinRequests:
         self.storage.incr("join")
         logger.info(f"JOIN REQUEST | user_id={user.id} | @{user.username}")
 
+        if not self.storage.enabled("bot_enabled"):
+            logger.info(f"Bot paused, request of user_id={user.id} left for manual review")
+            return
+
         task = self.tasks.get(user.id)
         if task and not task.done():
             logger.info(f"Request already pending for user_id={user.id}, approve already scheduled")
             return
 
-        self.schedule(context.bot, user.id, user.username, time.time() + APPROVE_DELAY)
-        await self._send_welcome(context.bot, user.id)
+        if self.storage.enabled("auto_approve"):
+            delay = int(self.storage.setting("approve_delay"))
+            self.schedule(context.bot, user.id, user.username, time.time() + delay)
+        if self.storage.enabled("welcome"):
+            await self._send_welcome(context.bot, user.id)
 
     async def handle_member_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         member = update.chat_member
@@ -91,6 +98,11 @@ class JoinRequests:
         if delay > 0:
             await asyncio.sleep(delay)
 
+        if not (self.storage.enabled("bot_enabled") and self.storage.enabled("auto_approve")):
+            logger.info(f"Auto-approve is off, request of user_id={user_id} left for manual review")
+            self.storage.remove_pending(user_id)
+            return
+
         for attempt in range(1, APPROVE_ATTEMPTS + 1):
             try:
                 await bot.approve_chat_join_request(chat_id=CHANNEL_ID, user_id=user_id)
@@ -102,28 +114,32 @@ class JoinRequests:
                 logger.warning(f"Flood control on approve user_id={user_id}, waiting {wait:.0f}s")
                 await asyncio.sleep(wait + 1)
             except BadRequest as e:
+                self.storage.incr("approve_failed")
                 logger.info(f"Could not approve user_id={user_id}: {e}")
                 break
             except NetworkError as e:
                 logger.warning(f"Network error on approve user_id={user_id} (attempt {attempt}): {e}")
                 await asyncio.sleep(5 * attempt)
             except TelegramError as e:
+                self.storage.incr("approve_failed")
                 logger.warning(f"Could not approve user_id={user_id}: {e}")
                 break
             except Exception:
+                self.storage.incr("approve_failed")
                 logger.exception(f"Unexpected error on approve user_id={user_id}")
                 break
         else:
+            self.storage.incr("approve_failed")
             logger.error(f"Gave up approving user_id={user_id} after {APPROVE_ATTEMPTS} attempts")
 
         self.storage.remove_pending(user_id)
 
-    @staticmethod
-    async def _send_welcome(bot: Bot, user_id: int) -> None:
+    async def _send_welcome(self, bot: Bot, user_id: int) -> None:
         if VIDEO_NOTE_FILE_ID:
             try:
                 await bot.send_video_note(chat_id=user_id, video_note=VIDEO_NOTE_FILE_ID)
             except Forbidden:
+                self.storage.incr("welcome_failed")
                 logger.info(f"User {user_id} blocked the bot / closed DMs")
                 return
             except TelegramError as e:
@@ -136,6 +152,8 @@ class JoinRequests:
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🟢 Kick", url=KICK_URL)]]),
             )
         except Forbidden:
+            self.storage.incr("welcome_failed")
             logger.info(f"User {user_id} blocked the bot / closed DMs")
         except TelegramError as e:
+            self.storage.incr("welcome_failed")
             logger.warning(f"Message not delivered to {user_id}: {e}")

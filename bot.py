@@ -15,7 +15,7 @@ from telegram.ext import (
 )
 
 from admin import AdminPanel
-from config import DB_PATH, DEFAULT_STOPWORDS, LOG_PATH, TOKEN
+from config import DB_PATH, DEFAULT_SETTINGS, DEFAULT_STOPWORDS, LOG_PATH, TOKEN
 from join_requests import JoinRequests
 from moderation import Moderator
 from storage import Storage
@@ -61,7 +61,7 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def build_application() -> Application:
-    storage = Storage(DB_PATH, DEFAULT_STOPWORDS)
+    storage = Storage(DB_PATH, DEFAULT_STOPWORDS, DEFAULT_SETTINGS)
     join_requests = JoinRequests(storage)
     moderator = Moderator(storage)
     admin = AdminPanel(storage, moderator)
@@ -91,13 +91,14 @@ def build_application() -> Application:
     app.add_handler(ChatMemberHandler(join_requests.handle_member_update, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(moderator.handle_bot_status, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CommandHandler("start", admin.start, filters=private))
-    app.add_handler(CommandHandler("stats", admin.stats, filters=private))
+    app.add_handler(CommandHandler("stats", admin.start, filters=private))
     app.add_handler(CommandHandler("words", admin.words, filters=private))
     app.add_handler(CommandHandler("addword", admin.add_word, filters=private))
     app.add_handler(CommandHandler("delword", admin.delete_word, filters=private))
-    app.add_handler(CallbackQueryHandler(admin.stats_callback))
+    app.add_handler(CallbackQueryHandler(admin.callback))
     app.add_handler(MessageHandler(filters.VIDEO_NOTE & private, admin.video_note))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGES, moderator.handle_message))
+    app.add_handler(ChatMemberHandler(moderator.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=1)
     app.add_error_handler(on_error)
     return app
 

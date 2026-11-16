@@ -4,7 +4,7 @@ import re
 import time
 from collections import defaultdict, deque
 
-from telegram import Bot, ChatMember, ChatPermissions, Message, MessageEntity, MessageOriginChannel, Update
+from telegram import Bot, ChatMember, ChatPermissions, Message, MessageEntity, MessageOriginChannel, Update, User
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -44,6 +44,16 @@ def normalize(text: str) -> str:
     return SPACES_RE.sub(" ", text).strip()
 
 
+def display_name(user: User) -> str:
+    return f"{user.full_name} (@{user.username})" if user.username else user.full_name
+
+
+def in_chat(member: ChatMember) -> bool:
+    if member.status in (ChatMember.MEMBER, ChatMember.ADMINISTRATOR, ChatMember.OWNER):
+        return True
+    return member.status == ChatMember.RESTRICTED and bool(getattr(member, "is_member", False))
+
+
 def _strip_scheme(url: str) -> str:
     url = url.lower().strip()
     url = re.sub(r"^[a-z]+://", "", url)
@@ -55,6 +65,7 @@ class Moderator:
         self.storage = storage
         self.group_id: int | None = GROUP_ID
         self.group_title = ""
+        self.channel_title = ""
         self.missing_rights: list[str] = []
         self._allowed_links = [_strip_scheme(link) for link in ALLOWED_LINKS]
         self._stopwords: list[str] = []
@@ -70,12 +81,13 @@ class Moderator:
         self._stopwords = [normalize(word) for word in self.storage.stopwords() if normalize(word)]
 
     async def setup(self, bot: Bot) -> None:
-        if self.group_id is None:
-            try:
-                channel = await bot.get_chat(CHANNEL_ID)
+        try:
+            channel = await bot.get_chat(CHANNEL_ID)
+            self.channel_title = channel.title or ""
+            if self.group_id is None:
                 self.group_id = channel.linked_chat_id
-            except TelegramError as e:
-                logger.warning(f"Could not resolve discussion group: {e}")
+        except TelegramError as e:
+            logger.warning(f"Could not load channel {CHANNEL_ID}: {e}")
         if self.group_id is None:
             logger.warning("Moderation disabled: channel has no linked discussion group and GROUP_ID is not set")
             return
@@ -113,6 +125,16 @@ class Moderator:
         if self.group_id and update.my_chat_member.chat.id == self.group_id:
             await self.check_rights(context.bot)
 
+    async def handle_member_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        member = update.chat_member
+        if self.group_id is None or member.chat.id != self.group_id:
+            return
+        was_in, is_in = in_chat(member.old_chat_member), in_chat(member.new_chat_member)
+        if not was_in and is_in:
+            self.storage.incr("grp_join")
+        elif was_in and not is_in:
+            self.storage.incr("grp_left")
+
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.effective_message
         if not message or self.group_id is None or message.chat.id != self.group_id:
@@ -122,12 +144,18 @@ class Moderator:
 
         bot = context.bot
         sender_chat = message.sender_chat
+        user = message.from_user
+        if update.message and not sender_chat and user and not user.is_bot:
+            self.storage.record_message(user.id, display_name(user))
+
+        if not (self.storage.enabled("bot_enabled") and self.storage.enabled("moderation")):
+            return
+
         if sender_chat:
-            if sender_chat.id not in (self.group_id, CHANNEL_ID):
+            if sender_chat.id not in (self.group_id, CHANNEL_ID) and self.storage.enabled("mod_channels"):
                 await self._punish_channel(bot, message)
             return
 
-        user = message.from_user
         if not user or user.is_bot or await self.is_admin(bot, user.id):
             return
 
@@ -135,16 +163,20 @@ class Moderator:
         if reason:
             await self._delete(bot, message, reason)
             self.storage.incr(f"mod_{reason}")
-            if self._register(self._violations[user.id], VIOLATION_SECONDS, VIOLATIONS_BEFORE_MUTE):
+            self.storage.record_violation(user.id, display_name(user))
+            limit_reached = self._register(self._violations[user.id], VIOLATION_SECONDS, VIOLATIONS_BEFORE_MUTE)
+            if limit_reached and self.storage.enabled("mod_mute"):
                 await self._mute(bot, user.id, f"{VIOLATIONS_BEFORE_MUTE} violations")
             return
 
-        if update.message:
+        if update.message and self.storage.enabled("mod_flood"):
             flood = self._flood_messages(user.id, message)
             if flood:
                 await self._delete_many(bot, message.chat.id, flood, user.id)
                 self.storage.incr("mod_flood")
-                await self._mute(bot, user.id, "flood")
+                self.storage.record_violation(user.id, display_name(user))
+                if self.storage.enabled("mod_mute"):
+                    await self._mute(bot, user.id, "flood")
 
     async def is_admin(self, bot: Bot, user_id: int) -> bool:
         if user_id in ADMIN_IDS:
@@ -165,9 +197,11 @@ class Moderator:
             self._admins_loaded_at = time.monotonic() - ADMIN_CACHE_SECONDS + 30
 
     def _violation(self, message: Message) -> str | None:
-        if self._has_foreign_forward(message) or self._has_forbidden_link(message):
+        if self.storage.enabled("mod_forwards") and self._has_foreign_forward(message):
+            return "forward"
+        if self.storage.enabled("mod_links") and self._has_forbidden_link(message):
             return "link"
-        if self._has_stopword(message):
+        if self.storage.enabled("mod_stopwords") and self._has_stopword(message):
             return "stopword"
         return None
 

@@ -1,5 +1,7 @@
 import os
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
@@ -24,7 +26,9 @@ KICK_URL = _require_env("KICK_URL")
 VIDEO_NOTE_FILE_ID = os.getenv("VIDEO_NOTE_FILE_ID", "").strip()
 
 APPROVE_DELAY = int(os.getenv("APPROVE_DELAY_SECONDS", "180"))
+APPROVE_DELAY_CHOICES = (0, 60, 180, 300, 600)
 APPROVE_ATTEMPTS = 5
+TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
 
 GROUP_ID = int(os.getenv("GROUP_ID", "0") or 0) or None
 ALLOWED_LINKS = _split(os.getenv("ALLOWED_LINKS", "")) + [KICK_URL]
@@ -57,7 +61,25 @@ DEFAULT_STOPWORDS = (
     "onlyfans",
 )
 
+DEFAULT_SETTINGS = {
+    "bot_enabled": "1",
+    "auto_approve": "1",
+    "approve_delay": str(APPROVE_DELAY),
+    "welcome": "1",
+    "moderation": "1",
+    "mod_links": "1",
+    "mod_forwards": "1",
+    "mod_stopwords": "1",
+    "mod_flood": "1",
+    "mod_channels": "1",
+    "mod_mute": "1",
+}
+
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "bot.db"
 LOG_PATH = DATA_DIR / "bot.log"
+
+
+def local_now() -> datetime:
+    return datetime.now(TIMEZONE)

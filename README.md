@@ -25,12 +25,36 @@ Applies to regular members only. Group admins, bot admins (`ADMIN_IDS`), anonymo
 - **Posting as a channel**: messages sent on behalf of another channel are deleted and that channel is banned from the group.
 - Edited messages are checked too.
 
-### Admin commands (private chat with the bot)
+### Admin panel
+
+Open it with `/start` or `/stats` in a private chat with the bot. Only users from `ADMIN_IDS` have access.
+
+- **Main screen**: bot status and today's summary for the channel, the chat and moderation, plus a pause button.
+- **Channel**: current subscriber count, join requests, auto-approved (with conversion rate), failed approvals, pending approvals, leaves, net balance and undelivered welcome messages. The 7-day view includes a daily breakdown.
+- **Chat**: current member count, messages, active members, messages per member, joins, leaves, the busiest hour and the top 5 most active members.
+- **Moderation**: deletions by reason (links, channel reposts, stop words, flood, posting as a channel), mutes and the top 5 violators.
+- **Settings**: toggle buttons for every feature (see below), the approval delay (instant, 1, 3, 5 or 10 minutes) and the stop word list.
+
+Statistics are available for today, 7 days, 30 days and all time. Days and hours use the `TIMEZONE` setting.
+
+### Toggles
+
+| Toggle | When off |
+|---|---|
+| Bot | Paused: no welcome messages, no approvals and no moderation. Statistics are still collected |
+| Auto-approve | Requests are left for manual approval. Requests already waiting are not approved either |
+| Welcome message | No DM to new requesters |
+| Chat moderation | All moderation is off |
+| Links / Channel reposts / Stop words / Flood / Posting as a channel | That check is off |
+| Mute for violations | Violating messages are still deleted, but nobody is muted |
+
+Settings are stored in the database and survive restarts.
+
+### Admin commands
 
 | Command | Description |
 |---|---|
-| `/start` | Admin panel |
-| `/stats` | Requests, approvals, leaves and moderation stats for today, week, month and all time |
+| `/start`, `/stats` | Open the admin panel |
 | `/words` | List stop words |
 | `/addword <phrase>` | Add a stop word |
 | `/delword <phrase>` | Remove a stop word |
@@ -47,10 +71,10 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21 (long po
 |---|---|
 | `bot.py` | Entry point: logging, handlers, startup and shutdown |
 | `config.py` | Settings from `.env` |
-| `storage.py` | SQLite: stats, pending approvals, stop words, mute strikes |
+| `storage.py` | SQLite: stats, settings, chat activity, pending approvals, stop words, violators, mute strikes |
 | `join_requests.py` | Join request handling and delayed approval |
 | `moderation.py` | Group moderation |
-| `admin.py` | Admin commands and stats |
+| `admin.py` | Admin panel: statistics screens, toggles and commands |
 | `import_log_stats.py` | Imports stats from old log files |
 
 ## Setup
@@ -68,7 +92,8 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21 (long po
    | `ADMIN_IDS` | Comma-separated admin user ids |
    | `KICK_URL` | URL for the button in the welcome message. Always allowed in the group |
    | `VIDEO_NOTE_FILE_ID` | Video note `file_id` (optional) |
-   | `APPROVE_DELAY_SECONDS` | Approval delay in seconds, default 180 |
+   | `APPROVE_DELAY_SECONDS` | Initial approval delay in seconds, default 180. Can be changed later in the admin panel |
+   | `TIMEZONE` | Time zone for daily and hourly statistics, default `Europe/Warsaw` |
    | `GROUP_ID` | Group to moderate (optional). Defaults to the channel's linked discussion group |
    | `ALLOWED_LINKS` | Comma-separated link prefixes anyone may post, e.g. `youtube.com/@me,t.me/mychannel` |
    | `FLOOD_MESSAGES` / `FLOOD_SECONDS` | Flood threshold, default 5 messages per 10 seconds |
