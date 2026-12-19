@@ -25,6 +25,12 @@ Applies to regular members only. Group admins, bot admins (`ADMIN_IDS`), anonymo
 - **Posting as a channel**: messages sent on behalf of another channel are deleted and that channel is banned from the group.
 - Edited messages are checked too.
 
+### Welcome message with chat rules
+
+When someone joins the discussion group, the bot posts a short line that mentions them, with a "Rules" button underneath. Pressing the button shows the rules in a pop-up that only the person who pressed it can see. The line is deleted after 2 minutes. Members who join within one minute are added to the same line, so a wave of new members does not flood the chat. Welcome lines still waiting to be deleted are cleaned up after a restart.
+
+Telegram limits pop-ups to 200 characters, so the rules must fit into that. Change them with `/setrules` in a private chat with the bot.
+
 ### Admin panel
 
 Open it with `/start` or `/stats` in a private chat with the bot. Only users from `ADMIN_IDS` have access.
@@ -33,7 +39,7 @@ Open it with `/start` or `/stats` in a private chat with the bot. Only users fro
 - **Channel**: current subscriber count, join requests, auto-approved (with conversion rate), failed approvals, pending approvals, leaves, net balance and undelivered welcome messages. The 7-day view includes a daily breakdown.
 - **Chat**: current member count, messages, active members, messages per member, joins, leaves, the busiest hour and the top 5 most active members.
 - **Moderation**: deletions by reason (links, channel reposts, stop words, flood, posting as a channel), mutes and the top 5 violators.
-- **Settings**: toggle buttons for every feature (see below), the approval delay (instant, 1, 3, 5 or 10 minutes) and the stop word list.
+- **Settings**: toggle buttons for every feature (see below), the approval delay (instant, 1, 3, 5 or 10 minutes), the chat rules and the stop word list.
 
 Statistics are available for today, 7 days, 30 days and all time. Days and hours use the `TIMEZONE` setting.
 
@@ -44,6 +50,7 @@ Statistics are available for today, 7 days, 30 days and all time. Days and hours
 | Bot | Paused: no welcome messages, no approvals and no moderation. Statistics are still collected |
 | Auto-approve | Requests are left for manual approval. Requests already waiting are not approved either |
 | Welcome message | No DM to new requesters |
+| Chat welcome | No welcome line with the rules for new members of the chat |
 | Chat moderation | All moderation is off |
 | Links / Channel reposts / Stop words / Flood / Posting as a channel | That check is off |
 | Mute for violations | Violating messages are still deleted, but nobody is muted |
@@ -58,6 +65,8 @@ Settings are stored in the database and survive restarts.
 | `/words` | List stop words |
 | `/addword <phrase>` | Add a stop word |
 | `/delword <phrase>` | Remove a stop word |
+| `/rules` | Show the chat rules |
+| `/setrules <text>` | Change the chat rules (up to 200 characters, line breaks allowed) |
 
 Send the bot a video note as an admin to get its `file_id` for `.env`.
 
@@ -81,6 +90,7 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21 (long po
 | `join_requests.py` | Join request handling and delayed approval |
 | `moderation.py` | Group moderation |
 | `admin.py` | Admin panel: statistics screens, toggles and commands |
+| `welcome.py` | Welcome line with the chat rules for new group members |
 | `import_log_stats.py` | Imports stats from old log files |
 
 ## Setup

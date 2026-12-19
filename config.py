@@ -64,6 +64,16 @@ DEFAULT_STOPWORDS = (
     "onlyfans",
 )
 
+RULES_MAX_LENGTH = 200
+DEFAULT_RULES = (
+    "1. Ссылки, репосты из других каналов и рекламу публикуют только админы.\n"
+    "2. Не флуди и не пиши от имени каналов.\n"
+    "3. За нарушения бот удаляет сообщения и даёт мут: 10 минут, час, сутки."
+)
+WELCOME_TTL = 120
+WELCOME_BATCH_SECONDS = 60
+WELCOME_BATCH_SIZE = 10
+
 DEFAULT_SETTINGS = {
     "bot_enabled": "1",
     "auto_approve": "1",
@@ -76,6 +86,8 @@ DEFAULT_SETTINGS = {
     "mod_flood": "1",
     "mod_channels": "1",
     "mod_mute": "1",
+    "group_welcome": "1",
+    "rules": DEFAULT_RULES,
 }
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))

@@ -52,6 +52,9 @@ class Storage:
             CREATE TABLE IF NOT EXISTS hours (
                 day TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (day, hour));
+            CREATE TABLE IF NOT EXISTS cleanup (
+                chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, delete_at REAL NOT NULL,
+                PRIMARY KEY (chat_id, message_id));
             CREATE TABLE IF NOT EXISTS violators (
                 day TEXT NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL,
                 count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, user_id));
@@ -154,6 +157,18 @@ class Storage:
         if days is None:
             return "", ()
         return "WHERE day >= ?", (since(days),)
+
+    def add_cleanup(self, chat_id: int, message_id: int, delete_at: float) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO cleanup (chat_id, message_id, delete_at) VALUES (?, ?, ?)",
+            (chat_id, message_id, delete_at),
+        )
+
+    def remove_cleanup(self, chat_id: int, message_id: int) -> None:
+        self.conn.execute("DELETE FROM cleanup WHERE chat_id = ? AND message_id = ?", (chat_id, message_id))
+
+    def all_cleanups(self) -> list[tuple[int, int, float]]:
+        return self.conn.execute("SELECT chat_id, message_id, delete_at FROM cleanup").fetchall()
 
     def add_pending(self, user_id: int, username: str | None, approve_at: float) -> None:
         self.conn.execute(

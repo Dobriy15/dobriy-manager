@@ -22,6 +22,7 @@ from config import DB_PATH, DEFAULT_SETTINGS, DEFAULT_STOPWORDS, LOG_PATH, TOKEN
 from join_requests import JoinRequests
 from moderation import Moderator
 from storage import Storage
+from welcome import RULES_CALLBACK, GroupWelcome
 
 ALLOWED_UPDATES = [
     "chat_join_request",
@@ -86,10 +87,12 @@ def build_application() -> Application:
     join_requests = JoinRequests(storage)
     moderator = Moderator(storage)
     admin = AdminPanel(storage, moderator)
+    welcome = GroupWelcome(storage, moderator)
     background: list[asyncio.Task] = []
 
     async def on_startup(app: Application) -> None:
         background.append(asyncio.create_task(watchdog(app.bot)))
+        welcome.restore(app.bot)
         restored = join_requests.restore(app.bot)
         await moderator.setup(app.bot)
         logger.info(f"Bot started | restored {restored} pending approvals | group {moderator.group_label}")
@@ -97,6 +100,7 @@ def build_application() -> Application:
     async def on_shutdown(app: Application) -> None:
         for task in background:
             task.cancel()
+        await welcome.stop()
         saved = await join_requests.stop()
         storage.close()
         logger.info(f"Bot stopped | {saved} pending approvals saved")
@@ -120,10 +124,14 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("words", admin.words, filters=private))
     app.add_handler(CommandHandler("addword", admin.add_word, filters=private))
     app.add_handler(CommandHandler("delword", admin.delete_word, filters=private))
+    app.add_handler(CommandHandler("rules", admin.rules, filters=private))
+    app.add_handler(CommandHandler("setrules", admin.set_rules, filters=private))
+    app.add_handler(CallbackQueryHandler(welcome.show_rules, pattern=f"^{RULES_CALLBACK}$"))
     app.add_handler(CallbackQueryHandler(admin.callback))
     app.add_handler(MessageHandler(filters.VIDEO_NOTE & private, admin.video_note))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGES, moderator.handle_message))
     app.add_handler(ChatMemberHandler(moderator.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=1)
+    app.add_handler(ChatMemberHandler(welcome.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=2)
     app.add_error_handler(on_error)
     return app
 

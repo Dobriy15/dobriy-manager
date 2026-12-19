@@ -7,7 +7,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
-from config import ADMIN_IDS, APPROVE_DELAY_CHOICES, CHANNEL_ID, local_now
+from config import ADMIN_IDS, APPROVE_DELAY_CHOICES, CHANNEL_ID, RULES_MAX_LENGTH, local_now
 from moderation import Moderator
 from storage import Storage
 
@@ -25,6 +25,7 @@ TOGGLES = (
     ("mod_flood", "Антифлуд"),
     ("mod_channels", "Запрет писать от имени канала"),
     ("mod_mute", "Мут за нарушения"),
+    ("group_welcome", "Приветствие новичков в чате"),
 )
 TOGGLE_KEYS = {key for key, _ in TOGGLES} | {"bot_enabled"}
 
@@ -115,6 +116,8 @@ class AdminPanel:
             return self._settings_screen()
         if kind == "words":
             return self._words_screen()
+        if kind == "rulesview":
+            return self._rules_screen()
         return self._main_screen()
 
     def _main_screen(self) -> tuple[str, InlineKeyboardMarkup]:
@@ -224,6 +227,7 @@ class AdminPanel:
             rows.append([button(f"{title}: {on_off(self.storage.enabled(key))}", f"t:{key}")])
             if key == "auto_approve":
                 rows.append([button(f"Задержка приёма: {delay}", "delay")])
+        rows.append([button("Правила чата", "rulesview")])
         rows.append([button("Список стоп-слов", "words")])
         rows.append([button("Назад", "m")])
         text = (
@@ -240,6 +244,17 @@ class AdminPanel:
             f"<b>Стоп-слова ({len(words)})</b>\n\n{body}\n\n"
             "Добавить: /addword фраза\n"
             "Удалить: /delword фраза"
+        )
+        return text, InlineKeyboardMarkup([[button("Назад", "set")]])
+
+    def _rules_screen(self) -> tuple[str, InlineKeyboardMarkup]:
+        rules = self.storage.setting("rules")
+        text = (
+            f"<b>Правила чата</b>\n\n"
+            f"Новичок видит их во всплывающем окне по кнопке под приветствием. "
+            f"Приветствие удаляется из чата через 2 минуты.\n\n"
+            f"{escape(rules)}\n\n"
+            f"Изменить: /setrules текст (до {RULES_MAX_LENGTH} символов, сейчас {len(rules)})"
         )
         return text, InlineKeyboardMarkup([[button("Назад", "set")]])
 
@@ -291,6 +306,30 @@ class AdminPanel:
             return
         text, keyboard = self._words_screen()
         await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+    async def rules(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not is_bot_admin(update):
+            return
+        text, keyboard = self._rules_screen()
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+    async def set_rules(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not is_bot_admin(update):
+            return
+        parts = (update.message.text or "").split(maxsplit=1)
+        rules = parts[1].strip() if len(parts) > 1 else ""
+        if not rules:
+            await update.message.reply_text("Напиши текст правил после команды, например:\n/setrules Без ссылок и рекламы.")
+            return
+        if len(rules) > RULES_MAX_LENGTH:
+            await update.message.reply_text(
+                f"Слишком длинно: {len(rules)} символов. Telegram показывает во всплывающем окне "
+                f"не больше {RULES_MAX_LENGTH}, сократи на {len(rules) - RULES_MAX_LENGTH}."
+            )
+            return
+        self.storage.set_setting("rules", rules)
+        logger.info("ADMIN | rules updated")
+        await update.message.reply_text(f"Правила обновлены:\n\n{rules}")
 
     async def add_word(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not is_bot_admin(update):
