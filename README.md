@@ -61,6 +61,12 @@ Settings are stored in the database and survive restarts.
 
 Send the bot a video note as an admin to get its `file_id` for `.env`.
 
+### Reliability
+
+- A watchdog checks the connection to the Telegram API every minute. After 5 failed checks in a row it exits the process, and Docker (`restart: always`) starts it again. This recovers the bot automatically if its HTTP connection pool gets stuck or the network drops.
+- If an approval cannot be sent because of network errors, the request stays in the queue and is approved after the restart instead of being dropped.
+- Cancelling a pending approval (for example, when an admin approves the request manually) never interrupts a request that is already being sent to Telegram.
+
 ## Stack
 
 Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21 (long polling, AIORateLimiter), SQLite, Docker.

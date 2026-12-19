@@ -7,7 +7,7 @@ from telegram import Bot, ChatMember, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import ContextTypes
 
-from config import APPROVE_ATTEMPTS, CHANNEL_ID, KICK_URL, VIDEO_NOTE_FILE_ID
+from config import APPROVE_ATTEMPTS, APPROVE_RETRY_SECONDS, CHANNEL_ID, KICK_URL, VIDEO_NOTE_FILE_ID
 from storage import Storage
 
 logger = logging.getLogger("joinbot")
@@ -20,6 +20,7 @@ class JoinRequests:
     def __init__(self, storage: Storage):
         self.storage = storage
         self.tasks: dict[int, asyncio.Task] = {}
+        self.stops: dict[int, asyncio.Event] = {}
 
     async def handle_join_request(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         request = update.chat_join_request
@@ -65,19 +66,23 @@ class JoinRequests:
 
     def schedule(self, bot: Bot, user_id: int, username: str | None, approve_at: float) -> None:
         self.storage.add_pending(user_id, username, approve_at)
-        task = asyncio.create_task(self._approve_later(bot, user_id, username, approve_at))
+        stop = asyncio.Event()
+        task = asyncio.create_task(self._approve_later(bot, user_id, username, approve_at, stop))
         self.tasks[user_id] = task
+        self.stops[user_id] = stop
 
         def cleanup(finished: asyncio.Task, uid: int = user_id) -> None:
             if self.tasks.get(uid) is finished:
                 del self.tasks[uid]
+                self.stops.pop(uid, None)
 
         task.add_done_callback(cleanup)
 
     def cancel(self, user_id: int) -> None:
-        task = self.tasks.pop(user_id, None)
-        if task and not task.done():
-            task.cancel()
+        stop = self.stops.pop(user_id, None)
+        if stop:
+            stop.set()
+        self.tasks.pop(user_id, None)
         self.storage.remove_pending(user_id)
 
     def restore(self, bot: Bot) -> int:
@@ -93,10 +98,11 @@ class JoinRequests:
         await asyncio.gather(*running, return_exceptions=True)
         return len(running)
 
-    async def _approve_later(self, bot: Bot, user_id: int, username: str | None, approve_at: float) -> None:
-        delay = approve_at - time.time()
-        if delay > 0:
-            await asyncio.sleep(delay)
+    async def _approve_later(
+        self, bot: Bot, user_id: int, username: str | None, approve_at: float, stop: asyncio.Event
+    ) -> None:
+        if await self._stopped_within(stop, approve_at - time.time()):
+            return
 
         if not (self.storage.enabled("bot_enabled") and self.storage.enabled("auto_approve")):
             logger.info(f"Auto-approve is off, request of user_id={user_id} left for manual review")
@@ -119,7 +125,8 @@ class JoinRequests:
                 break
             except NetworkError as e:
                 logger.warning(f"Network error on approve user_id={user_id} (attempt {attempt}): {e}")
-                await asyncio.sleep(5 * attempt)
+                if await self._stopped_within(stop, APPROVE_RETRY_SECONDS * attempt):
+                    return
             except TelegramError as e:
                 self.storage.incr("approve_failed")
                 logger.warning(f"Could not approve user_id={user_id}: {e}")
@@ -129,10 +136,20 @@ class JoinRequests:
                 logger.exception(f"Unexpected error on approve user_id={user_id}")
                 break
         else:
-            self.storage.incr("approve_failed")
-            logger.error(f"Gave up approving user_id={user_id} after {APPROVE_ATTEMPTS} attempts")
+            logger.error(f"Could not approve user_id={user_id} after {APPROVE_ATTEMPTS} attempts, will retry after restart")
+            return
 
         self.storage.remove_pending(user_id)
+
+    @staticmethod
+    async def _stopped_within(stop: asyncio.Event, seconds: float) -> bool:
+        if seconds <= 0:
+            return stop.is_set()
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=seconds)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     async def _send_welcome(self, bot: Bot, user_id: int) -> None:
         if VIDEO_NOTE_FILE_ID:

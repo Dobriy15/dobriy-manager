@@ -1,7 +1,10 @@
+import asyncio
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 
-from telegram.error import BadRequest, NetworkError
+from telegram import Bot
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import (
     AIORateLimiter,
     Application,
@@ -15,7 +18,7 @@ from telegram.ext import (
 )
 
 from admin import AdminPanel
-from config import DB_PATH, DEFAULT_SETTINGS, DEFAULT_STOPWORDS, LOG_PATH, TOKEN
+from config import DB_PATH, DEFAULT_SETTINGS, DEFAULT_STOPWORDS, LOG_PATH, TOKEN, WATCHDOG_FAILURES, WATCHDOG_INTERVAL
 from join_requests import JoinRequests
 from moderation import Moderator
 from storage import Storage
@@ -60,18 +63,40 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.error("Unhandled error", exc_info=context.error)
 
 
+async def watchdog(bot: Bot) -> None:
+    failures = 0
+    while True:
+        await asyncio.sleep(WATCHDOG_INTERVAL)
+        try:
+            await bot.get_me()
+            if failures:
+                logger.info("Watchdog: Telegram API reachable again")
+            failures = 0
+        except TelegramError as e:
+            failures += 1
+            logger.warning(f"Watchdog: Telegram API check failed ({failures}/{WATCHDOG_FAILURES}): {e}")
+            if failures >= WATCHDOG_FAILURES:
+                logger.error("Watchdog: bot cannot reach Telegram API, restarting the process")
+                logging.shutdown()
+                os._exit(1)
+
+
 def build_application() -> Application:
     storage = Storage(DB_PATH, DEFAULT_STOPWORDS, DEFAULT_SETTINGS)
     join_requests = JoinRequests(storage)
     moderator = Moderator(storage)
     admin = AdminPanel(storage, moderator)
+    background: list[asyncio.Task] = []
 
     async def on_startup(app: Application) -> None:
+        background.append(asyncio.create_task(watchdog(app.bot)))
         restored = join_requests.restore(app.bot)
         await moderator.setup(app.bot)
         logger.info(f"Bot started | restored {restored} pending approvals | group {moderator.group_label}")
 
     async def on_shutdown(app: Application) -> None:
+        for task in background:
+            task.cancel()
         saved = await join_requests.stop()
         storage.close()
         logger.info(f"Bot stopped | {saved} pending approvals saved")
