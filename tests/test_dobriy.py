@@ -4,13 +4,14 @@ import re
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
 
 os.environ.setdefault("BOT_TOKEN", "8000000000:AAFAKE_TOKEN_abcdef")
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("OWNER_IDS", "")
+os.environ.setdefault("METRICS_PORT", "0")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from telegram import (
@@ -25,7 +26,8 @@ from telegram import (
 )
 from telegram.error import Forbidden
 
-from dobriy import db, join_requests as jr_module
+from dobriy import db, migrate
+from dobriy import join_requests as jr_module
 from dobriy.config import LANGUAGES
 from dobriy.i18n import _catalogs, t
 from dobriy.join_requests import JoinRequests
@@ -35,7 +37,7 @@ from dobriy.repo import Repo
 from dobriy.tenants import Tenants
 from dobriy.welcome import GroupWelcome
 
-EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]")
+EMOJI_RE = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f]")
 BOT_USER = User(999, "Dobriy Manager", True, username="DobriyManagerBot")
 A, B = 101, 202
 C1, G1, C2, G2 = -1001, -1002, -2001, -2002
@@ -58,11 +60,24 @@ class FakeBot:
         return NS(linked_chat_id=self.linked.get(chat_id), title=f"chat{chat_id}")
 
     async def get_chat_member(self, chat_id, user_id):
-        rights = self.rights.get(chat_id, {"can_invite_users": True, "can_delete_messages": True, "can_restrict_members": True})
+        rights = self.rights.get(
+            chat_id, {"can_invite_users": True, "can_delete_messages": True, "can_restrict_members": True}
+        )
         return ChatMemberAdministrator(
-            BOT_USER, False, False, True, rights.get("can_delete_messages", False), False,
-            rights.get("can_restrict_members", False), False, False, rights.get("can_invite_users", False),
-            False, False, False, can_post_messages=None,
+            BOT_USER,
+            False,
+            False,
+            True,
+            rights.get("can_delete_messages", False),
+            False,
+            rights.get("can_restrict_members", False),
+            False,
+            False,
+            rights.get("can_invite_users", False),
+            False,
+            False,
+            False,
+            can_post_messages=None,
         )
 
     async def get_chat_administrators(self, chat_id):
@@ -106,18 +121,26 @@ class FakeBot:
 
 
 def count(bot, kind, *args):
-    return sum(1 for c in bot.calls if c[0] == kind and c[1:1 + len(args)] == args)
+    return sum(1 for c in bot.calls if c[0] == kind and c[1 : 1 + len(args)] == args)
 
 
 def bot_added(chat_id, chat_type, by, status="administrator", code="ru"):
-    new = ChatMemberAdministrator(BOT_USER, False, False, True, True, False, True, False, False, True, False, False, False) \
-        if status == "administrator" else ChatMemberLeft(BOT_USER)
+    new = (
+        ChatMemberAdministrator(
+            BOT_USER, False, False, True, True, False, True, False, False, True, False, False, False
+        )
+        if status == "administrator"
+        else ChatMemberLeft(BOT_USER)
+    )
     old = ChatMemberLeft(BOT_USER) if status == "administrator" else ChatMemberMember(BOT_USER)
-    return NS(my_chat_member=NS(
-        chat=Chat(chat_id, chat_type, title=f"Title {chat_id}"),
-        from_user=User(by, f"user{by}", False, language_code=code),
-        old_chat_member=old, new_chat_member=new,
-    ))
+    return NS(
+        my_chat_member=NS(
+            chat=Chat(chat_id, chat_type, title=f"Title {chat_id}"),
+            from_user=User(by, f"user{by}", False, language_code=code),
+            old_chat_member=old,
+            new_chat_member=new,
+        )
+    )
 
 
 mid = [100]
@@ -126,8 +149,16 @@ mid = [100]
 def msg(chat_id, uid, text=None, entities=None, sender_chat=None, forward_origin=None):
     mid[0] += 1
     chat = Chat(chat_id, "supergroup", title="g")
-    return Message(mid[0], datetime.now(timezone.utc), chat, from_user=User(uid, "U", False) if uid else None,
-                   text=text, entities=entities, sender_chat=sender_chat, forward_origin=forward_origin)
+    return Message(
+        mid[0],
+        datetime.now(UTC),
+        chat,
+        from_user=User(uid, "U", False) if uid else None,
+        text=text,
+        entities=entities,
+        sender_chat=sender_chat,
+        forward_origin=forward_origin,
+    )
 
 
 def link(chat_id, uid, url):
@@ -147,8 +178,7 @@ class Chatter:
         return NS(bot=self.bot, user_data=self.user_data, args=[])
 
     def _update(self, text=None, video=None):
-        message = NS(text=text, video_note=NS(file_id=video) if video else None,
-                     reply_text=self._reply)
+        message = NS(text=text, video_note=NS(file_id=video) if video else None, reply_text=self._reply)
         return NS(effective_user=User(self.user_id, "S", False, language_code="ru"), message=message)
 
     async def _reply(self, text, parse_mode=None, reply_markup=None, **kw):
@@ -188,7 +218,7 @@ class Chatter:
 
 
 async def main(url: str) -> None:
-    engine = await db.connect(url)
+    engine = db.make_engine(url)
     async with engine.begin() as conn:
         for table in reversed(db.metadata.sorted_tables):
             await conn.execute(table.delete())
@@ -208,7 +238,9 @@ async def main(url: str) -> None:
     assert text == t("ru", "onboard_text")
     add = a.data_for(t("ru", "btn_add_channel"))
     assert add == "https://t.me/DobriyManagerBot?startchannel&admin=invite_users"
-    assert a.data_for(t("ru", "btn_add_group")).endswith("startgroup&admin=delete_messages+restrict_members+invite_users")
+    assert a.data_for(t("ru", "btn_add_group")).endswith(
+        "startgroup&admin=delete_messages+restrict_members+invite_users"
+    )
     print("OK onboarding: language first, then deep links that ask Telegram for the right admin rights")
 
     await tenants.handle_bot_status(bot_added(C1, "channel", A), ctx)
@@ -232,7 +264,9 @@ async def main(url: str) -> None:
     text, _ = await b.start()
     assert text == t("ru", "choose_language")
     text, _ = await b.press("lang:en")
-    assert "Title -2001" in text and t("en", "warn_rights", title="Title -2002", rights=t("en", "right_restrict")) in text
+    assert (
+        "Title -2001" in text and t("en", "warn_rights", title="Title -2002", rights=t("en", "right_restrict")) in text
+    )
     print("OK /start opens the streamer's own panel; warnings about missing rights show in it")
 
     await joins.handle_join_request(NS(chat_join_request=NS(chat=NS(id=C1), from_user=NS(id=7001, username="x"))), ctx)
@@ -254,7 +288,10 @@ async def main(url: str) -> None:
     await repo.set_setting(tb, "approve_delay", "0")
     await joins.handle_join_request(NS(chat_join_request=NS(chat=NS(id=C2), from_user=NS(id=7002, username="y"))), ctx)
     greet = [s for s in bot.sent if s.chat_id == 7002][-1]
-    assert greet.text == "Subscribe to my Kick first" and greet.markup.inline_keyboard[0][0].url == "https://kick.com/streamer_b"
+    assert (
+        greet.text == "Subscribe to my Kick first"
+        and greet.markup.inline_keyboard[0][0].url == "https://kick.com/streamer_b"
+    )
     assert ("video", 7002, "VIDEO_B") in bot.calls
     await asyncio.sleep(0.1)
     assert count(bot, "approve", C2, 7002) == 1 and count(bot, "approve", C1, 7001) == 0
@@ -272,8 +309,16 @@ async def main(url: str) -> None:
     await b.send("Kick | https://kick.com/streamer_b")
     print("OK up to 3 buttons, removing a button works")
 
-    await joins.handle_member_update(NS(chat_member=NS(chat=NS(id=C1), old_chat_member=ChatMemberLeft(User(7001, "x", False)),
-                                                       new_chat_member=ChatMemberMember(User(7001, "x", False)))), ctx)
+    await joins.handle_member_update(
+        NS(
+            chat_member=NS(
+                chat=NS(id=C1),
+                old_chat_member=ChatMemberLeft(User(7001, "x", False)),
+                new_chat_member=ChatMemberMember(User(7001, "x", False)),
+            )
+        ),
+        ctx,
+    )
     assert await repo.pending_count(ta) == 0
     print("OK approved manually before the timer: queue entry dropped")
 
@@ -314,10 +359,10 @@ async def main(url: str) -> None:
     m = link(G2, 55, "https://www.youtube.com/@streamer_b/live")
     await moderator.handle_message(NS(effective_message=m, message=m), ctx)
     assert ("delete", G2, m.message_id) not in bot.calls
-    m = msg(G2, 56, "repost", forward_origin=MessageOriginChannel(datetime.now(timezone.utc), Chat(C2, "channel"), 5))
+    m = msg(G2, 56, "repost", forward_origin=MessageOriginChannel(datetime.now(UTC), Chat(C2, "channel"), 5))
     await moderator.handle_message(NS(effective_message=m, message=m), ctx)
     assert ("delete", G2, m.message_id) not in bot.calls
-    m = msg(G2, 56, "repost", forward_origin=MessageOriginChannel(datetime.now(timezone.utc), Chat(C1, "channel"), 5))
+    m = msg(G2, 56, "repost", forward_origin=MessageOriginChannel(datetime.now(UTC), Chat(C1, "channel"), 5))
     await moderator.handle_message(NS(effective_message=m, message=m), ctx)
     assert ("delete", G2, m.message_id) in bot.calls
     m = msg(G1, None, "ad", sender_chat=Chat(-777, "channel"))
@@ -369,16 +414,35 @@ async def main(url: str) -> None:
     assert "200" in await a.send("r" * 201)
     await a.send("Без ссылок.\nБез спама.")
     await a.press(f"t{ta}:tg:group_welcome")
-    await welcome.handle_member_update(NS(chat_member=NS(chat=NS(id=G1), old_chat_member=ChatMemberLeft(User(80, "Аня", False)),
-                                                        new_chat_member=ChatMemberMember(User(80, "Аня", False)))), ctx)
+    await welcome.handle_member_update(
+        NS(
+            chat_member=NS(
+                chat=NS(id=G1),
+                old_chat_member=ChatMemberLeft(User(80, "Аня", False)),
+                new_chat_member=ChatMemberMember(User(80, "Аня", False)),
+            )
+        ),
+        ctx,
+    )
     line = [s for s in bot.sent if s.chat_id == G1][-1]
     assert "tg://user?id=80" in line.text and line.markup.inline_keyboard[0][0].callback_data == f"rules:{G1}"
     answers = []
-    query = NS(data=f"rules:{G1}", answer=lambda text=None, show_alert=False: answers.append((text, show_alert)) or asyncio.sleep(0))
+    query = NS(
+        data=f"rules:{G1}",
+        answer=lambda text=None, show_alert=False: answers.append((text, show_alert)) or asyncio.sleep(0),
+    )
     await welcome.show_rules(NS(callback_query=query), ctx)
     assert answers == [("Без ссылок.\nБез спама.", True)]
-    await welcome.handle_member_update(NS(chat_member=NS(chat=NS(id=G2), old_chat_member=ChatMemberLeft(User(81, "x", False)),
-                                                        new_chat_member=ChatMemberMember(User(81, "x", False)))), ctx)
+    await welcome.handle_member_update(
+        NS(
+            chat_member=NS(
+                chat=NS(id=G2),
+                old_chat_member=ChatMemberLeft(User(81, "x", False)),
+                new_chat_member=ChatMemberMember(User(81, "x", False)),
+            )
+        ),
+        ctx,
+    )
     assert not [s for s in bot.sent if s.chat_id == G2]
     await welcome.stop()
     print("OK chat rules per client: edited with a 200-character limit, shown only where the toggle is on")
@@ -397,14 +461,39 @@ async def main(url: str) -> None:
     assert await repo.chat(G2) is None and "group" not in await repo.chats_of(tb)
     print("OK bot removed from a chat: chat detached, owner notified")
 
-    screens = ["m", "ch:1", "ch:7", "ch:30", "ch:0", "gr:1", "gr:7", "md:1", "md:0", "set", "wl", "ru", "sw", "ln", "al", "ul",
-               "con", "ask:welcome_text", "ask:button", "ask:rules", "ask:sw_add", "ask:ln_add", "ask:video_note"]
+    screens = [
+        "m",
+        "ch:1",
+        "ch:7",
+        "ch:30",
+        "ch:0",
+        "gr:1",
+        "gr:7",
+        "md:1",
+        "md:0",
+        "set",
+        "wl",
+        "ru",
+        "sw",
+        "ln",
+        "al",
+        "ul",
+        "con",
+        "ask:welcome_text",
+        "ask:button",
+        "ask:rules",
+        "ask:sw_add",
+        "ask:ln_add",
+        "ask:video_note",
+    ]
     for lang in LANGUAGES:
         for screen in screens:
             text, kb = await panel.render(bot, ta, lang, screen)
             labels = text + "".join(btn.text for row in kb.inline_keyboard for btn in row)
             assert not EMOJI_RE.findall(labels), (lang, screen)
-            assert len(text) < 4096 and all(len(btn.callback_data or "") <= 64 for row in kb.inline_keyboard for btn in row)
+            assert len(text) < 4096 and all(
+                len(btn.callback_data or "") <= 64 for row in kb.inline_keyboard for btn in row
+            )
     print(f"OK {len(screens)} panel screens render in all {len(LANGUAGES)} languages, no emoji, within Telegram limits")
 
     await repo.close()
@@ -416,7 +505,10 @@ def check_locales() -> None:
         assert set(catalog) == set(reference), (lang, set(catalog) ^ set(reference))
         for key, value in catalog.items():
             if not key.startswith("_"):
-                assert sorted(re.findall(r"\{(\w+)\}", value)) == sorted(re.findall(r"\{(\w+)\}", reference[key])), (lang, key)
+                assert sorted(re.findall(r"\{(\w+)\}", value)) == sorted(re.findall(r"\{(\w+)\}", reference[key])), (
+                    lang,
+                    key,
+                )
         assert len(catalog["rules_default"]) <= 200, lang
         assert catalog["_stopwords"], lang
     print(f"OK locales: {len(_catalogs)} languages, {len(reference)} keys each, placeholders match")
@@ -427,4 +519,5 @@ if __name__ == "__main__":
     jr_module.APPROVE_RETRY_SECONDS = 0.01
     for url in sys.argv[1:] or [f"sqlite+aiosqlite:///{os.environ['DATA_DIR']}/test.db"]:
         print(f"--- {url.split(':')[0]}")
+        migrate.upgrade(url)
         asyncio.run(main(url))

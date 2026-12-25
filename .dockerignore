@@ -1,10 +1,16 @@
 .env
+.env.*
 .venv
 venv
 .idea
 .git
+.github
 data
+backups
 tests
+infra
+airflow
+docs
 *.bak
 __pycache__
 *.pyc

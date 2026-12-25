@@ -59,7 +59,9 @@ class GroupWelcome:
 
     async def greet(self, bot: Bot, chat: ChatRef, user: User) -> None:
         tenant_id = chat.tenant_id
-        if user.is_bot or not (await self.repo.enabled(tenant_id, "bot_enabled") and await self.repo.enabled(tenant_id, "group_welcome")):
+        if user.is_bot or not (
+            await self.repo.enabled(tenant_id, "bot_enabled") and await self.repo.enabled(tenant_id, "group_welcome")
+        ):
             return
 
         lang = await self.repo.setting(tenant_id, "lang")
@@ -86,7 +88,9 @@ class GroupWelcome:
 
     @staticmethod
     def _keyboard(lang: str, chat_id: int) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup([[InlineKeyboardButton(t(lang, "rules_button"), callback_data=f"{RULES_PREFIX}{chat_id}")]])
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton(t(lang, "rules_button"), callback_data=f"{RULES_PREFIX}{chat_id}")]]
+        )
 
     @staticmethod
     def _can_extend(batch: Batch) -> bool:
@@ -111,7 +115,9 @@ class GroupWelcome:
             return False
         return True
 
-    async def schedule_delete(self, bot: Bot, chat_id: int, message_id: int, delete_at: float, save: bool = True) -> None:
+    async def schedule_delete(
+        self, bot: Bot, chat_id: int, message_id: int, delete_at: float, save: bool = True
+    ) -> None:
         if save:
             await self.repo.add_cleanup(chat_id, message_id, delete_at)
         task = asyncio.create_task(self._delete_later(bot, chat_id, message_id, delete_at))

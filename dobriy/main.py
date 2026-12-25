@@ -3,7 +3,7 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 
-from telegram import Bot
+from telegram import Bot, Update
 from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import (
     AIORateLimiter,
@@ -14,11 +14,12 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
-from dobriy import db
-from dobriy.config import DATABASE_URL, LOG_PATH, TOKEN, WATCHDOG_FAILURES, WATCHDOG_INTERVAL
+from dobriy import db, metrics
+from dobriy.config import DATABASE_URL, LOG_PATH, METRICS_PORT, TOKEN, WATCHDOG_FAILURES, WATCHDOG_INTERVAL
 from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
 from dobriy.panel import Panel
@@ -67,6 +68,7 @@ async def watchdog(bot: Bot) -> None:
             failures = 0
         except TelegramError as e:
             failures += 1
+            metrics.WATCHDOG_FAILURES.inc()
             logger.warning(f"Watchdog: Telegram API check failed ({failures}/{WATCHDOG_FAILURES}): {e}")
             if failures >= WATCHDOG_FAILURES:
                 logger.error("Watchdog: bot cannot reach Telegram API, restarting the process")
@@ -76,8 +78,10 @@ async def watchdog(bot: Bot) -> None:
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     if isinstance(context.error, NetworkError) and not isinstance(context.error, BadRequest):
+        metrics.TELEGRAM_ERRORS.labels("network").inc()
         logger.warning(f"Network error: {context.error}")
         return
+    metrics.TELEGRAM_ERRORS.labels("telegram" if isinstance(context.error, TelegramError) else "internal").inc()
     logger.error("Unhandled error", exc_info=context.error)
 
 
@@ -91,7 +95,8 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     background: list[asyncio.Task] = []
 
     async def on_startup(app: Application) -> None:
-        await db.create_schema(repo.engine)
+        metrics.serve(METRICS_PORT)
+        metrics.PENDING_APPROVALS.set_function(lambda: len(join_requests.tasks))
         await tenants.restore_rights(app.bot, await repo.all_chats())
         restored = await join_requests.restore(app.bot)
         await welcome.restore(app.bot)
@@ -117,6 +122,7 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     )
 
     private = filters.ChatType.PRIVATE
+    app.add_handler(TypeHandler(Update, metrics.count_update), group=-1)
     app.add_handler(ChatMemberHandler(tenants.handle_bot_status, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatJoinRequestHandler(join_requests.handle_join_request))
     app.add_handler(ChatMemberHandler(join_requests.handle_member_update, ChatMemberHandler.CHAT_MEMBER))

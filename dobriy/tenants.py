@@ -8,6 +8,7 @@ from telegram.ext import ContextTypes
 
 from dobriy.config import OWNER_IDS
 from dobriy.i18n import default_stopwords, pick_language, t
+from dobriy.metrics import CONNECTED_CHATS
 from dobriy.repo import ChatRef, Repo
 
 logger = logging.getLogger("dobriy")
@@ -55,6 +56,7 @@ class Tenants:
         if not added:
             if known:
                 await self.repo.detach_chat(change.chat.id)
+                await self.refresh_gauge()
                 self.missing.pop(change.chat.id, None)
                 await self._notify(context.bot, known.tenant_id, "chat_removed", title=change.chat.title or "")
                 logger.info(f"CHAT REMOVED | tenant={known.tenant_id} | {kind} {change.chat.id}")
@@ -63,14 +65,20 @@ class Tenants:
         if known:
             await self.check_rights(context.bot, known)
             if known.chat_id in self.missing:
-                await self._notify(context.bot, known.tenant_id, "rights_missing", title=known.title,
-                                   rights=await self._rights_text(known))
+                await self._notify(
+                    context.bot,
+                    known.tenant_id,
+                    "rights_missing",
+                    title=known.title,
+                    rights=await self._rights_text(known),
+                )
             return
 
         if user is None or user.is_bot:
             return
         tenant_id = await self._tenant_for(context.bot, user.id, user.language_code, change.chat, kind)
         await self.repo.attach_chat(tenant_id, change.chat.id, kind, change.chat.title or "")
+        await self.refresh_gauge()
         ref = await self.repo.chat(change.chat.id)
         await self.check_rights(context.bot, ref)
         logger.info(f"CHAT ADDED | tenant={tenant_id} | {kind} {change.chat.id} | by {user.id}")
@@ -78,7 +86,9 @@ class Tenants:
         key = "channel_connected" if kind == "channel" else "group_connected"
         await self._notify(context.bot, tenant_id, key, title=ref.title)
         if ref.chat_id in self.missing:
-            await self._notify(context.bot, tenant_id, "rights_missing", title=ref.title, rights=await self._rights_text(ref))
+            await self._notify(
+                context.bot, tenant_id, "rights_missing", title=ref.title, rights=await self._rights_text(ref)
+            )
 
     async def _tenant_for(self, bot: Bot, user_id: int, code: str | None, chat: Chat, kind: str) -> int:
         linked = await self._linked_chat(bot, chat.id)
@@ -143,3 +153,9 @@ class Tenants:
     async def restore_rights(self, bot: Bot, refs: list[ChatRef]) -> None:
         for ref in refs:
             await self.check_rights(bot, ref)
+        await self.refresh_gauge()
+
+    async def refresh_gauge(self) -> None:
+        chats = await self.repo.all_chats()
+        for kind in REQUIRED_RIGHTS:
+            CONNECTED_CHATS.labels(kind).set(sum(1 for ref in chats if ref.kind == kind))

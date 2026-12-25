@@ -1,0 +1,17 @@
+[project]
+name = "dobriy-manager"
+version = "0.2.0"
+description = "Telegram bot for streamers: join requests, chat moderation and channel analytics"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC"]
+ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["dobriy"]

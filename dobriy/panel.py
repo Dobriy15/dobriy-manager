@@ -88,7 +88,9 @@ class Panel:
             text, keyboard = self._language_screen(await self.tenants.lang_of(user.id, user.language_code), "lang")
         else:
             text, keyboard = await self._home(context.bot, user.id)
-        await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard, disable_web_page_preview=True)
+        await update.message.reply_text(
+            text, parse_mode=ParseMode.HTML, reply_markup=keyboard, disable_web_page_preview=True
+        )
 
     async def cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         lang = await self.tenants.lang_of(update.effective_user.id, update.effective_user.language_code)
@@ -124,7 +126,9 @@ class Panel:
 
         await query.answer(notice or None)
         try:
-            await query.edit_message_text(screen[0], parse_mode=ParseMode.HTML, reply_markup=screen[1], disable_web_page_preview=True)
+            await query.edit_message_text(
+                screen[0], parse_mode=ParseMode.HTML, reply_markup=screen[1], disable_web_page_preview=True
+            )
         except BadRequest as e:
             if "not modified" not in str(e).lower():
                 raise
@@ -189,7 +193,10 @@ class Panel:
         context.user_data.pop("await", None)
         text, keyboard = await self.render(context.bot, tenant_id, lang, EDIT_SCREENS[field])
         await update.message.reply_text(
-            f"{t(lang, 'saved')}\n\n{text}", parse_mode=ParseMode.HTML, reply_markup=keyboard, disable_web_page_preview=True
+            f"{t(lang, 'saved')}\n\n{text}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+            disable_web_page_preview=True,
         )
 
     async def _save_text(self, tenant_id: int, field: str, text: str, lang: str) -> str | None:
@@ -236,7 +243,9 @@ class Panel:
         await self.repo.set_setting(tenant_id, "video_note", update.message.video_note.file_id)
         context.user_data.pop("await", None)
         text, keyboard = await self.render(context.bot, tenant_id, lang, "wl")
-        await update.message.reply_text(f"{t(lang, 'saved')}\n\n{text}", parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        await update.message.reply_text(
+            f"{t(lang, 'saved')}\n\n{text}", parse_mode=ParseMode.HTML, reply_markup=keyboard
+        )
 
     async def _home(self, bot: Bot, user_id: int) -> Screen:
         lang = await self.tenants.lang_of(user_id)
@@ -248,18 +257,20 @@ class Panel:
         rows = []
         for tenant_id in tenant_ids:
             chats = await self.repo.chats_of(tenant_id)
-            title = (chats.get("channel") or chats.get("group"))
+            title = chats.get("channel") or chats.get("group")
             rows.append([button(title.title if title else t(lang, "tenant_untitled", n=tenant_id), f"t{tenant_id}:m")])
         rows.append([InlineKeyboardButton(t(lang, "btn_add_channel"), url=self._add_url(bot, "channel"))])
         return t(lang, "choose_channel"), InlineKeyboardMarkup(rows)
 
     def _onboarding(self, bot: Bot, lang: str) -> Screen:
-        keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton(t(lang, "btn_add_channel"), url=self._add_url(bot, "channel"))],
-            [InlineKeyboardButton(t(lang, "btn_add_group"), url=self._add_url(bot, "group"))],
-            [button(t(lang, "btn_check"), "home")],
-            [button(t(lang, "btn_language"), "home_lang")],
-        ])
+        keyboard = InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(t(lang, "btn_add_channel"), url=self._add_url(bot, "channel"))],
+                [InlineKeyboardButton(t(lang, "btn_add_group"), url=self._add_url(bot, "group"))],
+                [button(t(lang, "btn_check"), "home")],
+                [button(t(lang, "btn_language"), "home_lang")],
+            ]
+        )
         return t(lang, "onboard_text"), keyboard
 
     @staticmethod
@@ -294,7 +305,9 @@ class Panel:
             return await self._links_screen(tenant_id, lang)
         if kind == "al":
             _, keyboard = self._language_screen(lang, f"{p}al")
-            return t(lang, "al_title"), InlineKeyboardMarkup(keyboard.inline_keyboard + ((button(t(lang, "btn_back"), p + "set"),),))
+            return t(lang, "al_title"), InlineKeyboardMarkup(
+                keyboard.inline_keyboard + ((button(t(lang, "btn_back"), p + "set"),),)
+            )
         if kind == "ul":
             text, keyboard = self._language_screen(lang, f"{p}ul")
             return text, InlineKeyboardMarkup(keyboard.inline_keyboard + ((button(t(lang, "btn_back"), p + "m"),),))
@@ -321,7 +334,11 @@ class Panel:
             "",
             t(lang, "status_running" if enabled else "status_paused"),
             t(lang, "line_auto_on", delay=delay_label(lang, delay)) if auto else t(lang, "line_auto_off"),
-            t(lang, "line_moderation", state=t(lang, "on" if await self.repo.enabled(tenant_id, "moderation") else "off")),
+            t(
+                lang,
+                "line_moderation",
+                state=t(lang, "on" if await self.repo.enabled(tenant_id, "moderation") else "off"),
+            ),
             "",
             f"<b>{t(lang, 'today')}</b>",
             t(lang, "sum_channel", joins=fmt(s["join"]), approved=fmt(s["approved"]), left=fmt(s["left"])),
@@ -442,7 +459,9 @@ class Panel:
             t(lang, "gr_avg", n=f"{s['grp_msg'] / active:.1f}" if active else "0"),
             t(lang, "gr_join", n=fmt(s["grp_join"])),
             t(lang, "gr_left", n=fmt(s["grp_left"])),
-            t(lang, "gr_peak", hours=f"{peak:02d}:00–{(peak + 1) % 24:02d}:00") if peak is not None else t(lang, "gr_peak_none"),
+            t(lang, "gr_peak", hours=f"{peak:02d}:00–{(peak + 1) % 24:02d}:00")
+            if peak is not None
+            else t(lang, "gr_peak_none"),
         ]
         lines += self._ranking(t(lang, "gr_top"), await self.repo.top_users(tenant_id, days))
         return "\n".join(lines), keyboard
@@ -476,7 +495,14 @@ class Panel:
         p = f"t{tenant_id}:"
         enabled = await self.repo.enabled(tenant_id, "bot_enabled")
         delay = delay_label(lang, int(await self.repo.setting(tenant_id, "approve_delay")))
-        rows = [[button(f"{t(lang, 'tg_bot_enabled')}: {t(lang, 'state_running' if enabled else 'state_paused')}", p + "tg:bot_enabled")]]
+        rows = [
+            [
+                button(
+                    f"{t(lang, 'tg_bot_enabled')}: {t(lang, 'state_running' if enabled else 'state_paused')}",
+                    p + "tg:bot_enabled",
+                )
+            ]
+        ]
         for key in TOGGLES:
             state = t(lang, "on" if await self.repo.enabled(tenant_id, key) else "off")
             rows.append([button(f"{t(lang, 'tg_' + key)}: {state}", p + f"tg:{key}")])
@@ -485,7 +511,12 @@ class Panel:
         rows += [
             [button(t(lang, "btn_welcome"), p + "wl"), button(t(lang, "btn_rules"), p + "ru")],
             [button(t(lang, "btn_stopwords"), p + "sw"), button(t(lang, "btn_links"), p + "ln")],
-            [button(t(lang, "btn_audience_lang", name=LANGUAGE_NAMES[await self.repo.setting(tenant_id, "lang")]), p + "al")],
+            [
+                button(
+                    t(lang, "btn_audience_lang", name=LANGUAGE_NAMES[await self.repo.setting(tenant_id, "lang")]),
+                    p + "al",
+                )
+            ],
             [button(t(lang, "btn_back"), p + "m")],
         ]
         return f"<b>{t(lang, 'set_title')}</b>\n\n{t(lang, 'set_hint')}", InlineKeyboardMarkup(rows)
@@ -504,9 +535,13 @@ class Panel:
             "",
             f"<b>{t(lang, 'wl_buttons')}</b>",
         ]
-        lines += [f"{i}. {escape(b['text'])} — {escape(b['url'])}" for i, b in enumerate(buttons, 1)] or [t(lang, "wl_no_buttons")]
-        rows = [[button(t(lang, "btn_edit_text"), p + "ed:welcome_text")],
-                [button(t(lang, "btn_set_video"), p + "ed:video_note")]]
+        lines += [f"{i}. {escape(b['text'])} — {escape(b['url'])}" for i, b in enumerate(buttons, 1)] or [
+            t(lang, "wl_no_buttons")
+        ]
+        rows = [
+            [button(t(lang, "btn_edit_text"), p + "ed:welcome_text")],
+            [button(t(lang, "btn_set_video"), p + "ed:video_note")],
+        ]
         if video:
             rows.append([button(t(lang, "btn_del_video"), p + "vndel")])
         if len(buttons) < BUTTONS_MAX:

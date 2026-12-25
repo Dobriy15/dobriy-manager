@@ -23,6 +23,7 @@ TOKEN = _require_env("BOT_TOKEN")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///data/dobriy.db")
 OWNER_IDS = {int(item) for item in _split(os.getenv("OWNER_IDS", ""))}
 TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
+METRICS_PORT = int(os.getenv("METRICS_PORT", "9100"))
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)

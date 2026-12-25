@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from dobriy import db
 from dobriy.config import DEFAULT_SETTINGS, local_now
+from dobriy.metrics import EVENTS
 
 STAT_KINDS = (
     "join",
@@ -89,7 +90,9 @@ class Repo:
         return tenant_id
 
     async def tenants_of(self, user_id: int) -> list[int]:
-        rows = await self._all(select(db.tenants.c.id).where(db.tenants.c.owner_id == user_id).order_by(db.tenants.c.id))
+        rows = await self._all(
+            select(db.tenants.c.id).where(db.tenants.c.owner_id == user_id).order_by(db.tenants.c.id)
+        )
         return [row[0] for row in rows]
 
     async def owner_of(self, tenant_id: int) -> int | None:
@@ -99,7 +102,9 @@ class Repo:
     async def chats_of(self, tenant_id: int) -> dict[str, ChatRef]:
         if tenant_id not in self._tenant_chats:
             rows = await self._all(select(db.chats).where(db.chats.c.tenant_id == tenant_id))
-            self._tenant_chats[tenant_id] = {row.kind: ChatRef(row.chat_id, row.tenant_id, row.kind, row.title) for row in rows}
+            self._tenant_chats[tenant_id] = {
+                row.kind: ChatRef(row.chat_id, row.tenant_id, row.kind, row.title) for row in rows
+            }
         return self._tenant_chats[tenant_id]
 
     async def all_chats(self) -> list[ChatRef]:
@@ -114,7 +119,9 @@ class Repo:
 
     async def attach_chat(self, tenant_id: int, chat_id: int, kind: str, title: str) -> None:
         stmt = self._upsert(db.chats).values(chat_id=chat_id, tenant_id=tenant_id, kind=kind, title=title)
-        stmt = stmt.on_conflict_do_update(index_elements=["chat_id"], set_={"tenant_id": tenant_id, "kind": kind, "title": title})
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["chat_id"], set_={"tenant_id": tenant_id, "kind": kind, "title": title}
+        )
         await self._run(delete(db.chats).where(db.chats.c.tenant_id == tenant_id, db.chats.c.kind == kind), stmt)
         self._chats = {k: v for k, v in self._chats.items() if v is None or v.tenant_id != tenant_id}
         self._chats[chat_id] = ChatRef(chat_id, tenant_id, kind, title)
@@ -127,7 +134,9 @@ class Repo:
 
     async def _load_settings(self, tenant_id: int) -> dict[str, str]:
         if tenant_id not in self._settings:
-            rows = await self._all(select(db.settings.c.key, db.settings.c.value).where(db.settings.c.tenant_id == tenant_id))
+            rows = await self._all(
+                select(db.settings.c.key, db.settings.c.value).where(db.settings.c.tenant_id == tenant_id)
+            )
             self._settings[tenant_id] = {**DEFAULT_SETTINGS, **dict(rows)}
         return self._settings[tenant_id]
 
@@ -154,10 +163,13 @@ class Repo:
         await self.set_setting(tenant_id, key, json.dumps(value, ensure_ascii=False))
 
     async def incr(self, tenant_id: int, kind: str) -> None:
+        EVENTS.labels(kind).inc()
         stmt = self._upsert(db.stats).values(tenant_id=tenant_id, day=today(), kind=kind, count=1)
-        await self._run(stmt.on_conflict_do_update(
-            index_elements=["tenant_id", "day", "kind"], set_={"count": db.stats.c.count + 1}
-        ))
+        await self._run(
+            stmt.on_conflict_do_update(
+                index_elements=["tenant_id", "day", "kind"], set_={"count": db.stats.c.count + 1}
+            )
+        )
 
     def _period(self, table, tenant_id: int, days: int | None):
         clauses = [table.c.tenant_id == tenant_id]
@@ -173,24 +185,31 @@ class Repo:
         return result
 
     async def day_count(self, tenant_id: int, day: str, kind: str) -> int:
-        row = await self._one(select(db.stats.c.count).where(
-            db.stats.c.tenant_id == tenant_id, db.stats.c.day == day, db.stats.c.kind == kind
-        ))
+        row = await self._one(
+            select(db.stats.c.count).where(
+                db.stats.c.tenant_id == tenant_id, db.stats.c.day == day, db.stats.c.kind == kind
+            )
+        )
         return row[0] if row else 0
 
     async def record_message(self, tenant_id: int, user_id: int, name: str) -> None:
+        EVENTS.labels("grp_msg").inc()
         now = local_now()
         day = now.strftime("%Y-%m-%d")
         stat = self._upsert(db.stats).values(tenant_id=tenant_id, day=day, kind="grp_msg", count=1)
         act = self._upsert(db.activity).values(tenant_id=tenant_id, day=day, user_id=user_id, name=name, messages=1)
         hour = self._upsert(db.hours).values(tenant_id=tenant_id, day=day, hour=now.hour, count=1)
         await self._run(
-            stat.on_conflict_do_update(index_elements=["tenant_id", "day", "kind"], set_={"count": db.stats.c.count + 1}),
+            stat.on_conflict_do_update(
+                index_elements=["tenant_id", "day", "kind"], set_={"count": db.stats.c.count + 1}
+            ),
             act.on_conflict_do_update(
                 index_elements=["tenant_id", "day", "user_id"],
                 set_={"messages": db.activity.c.messages + 1, "name": name},
             ),
-            hour.on_conflict_do_update(index_elements=["tenant_id", "day", "hour"], set_={"count": db.hours.c.count + 1}),
+            hour.on_conflict_do_update(
+                index_elements=["tenant_id", "day", "hour"], set_={"count": db.hours.c.count + 1}
+            ),
         )
 
     async def active_users(self, tenant_id: int, days: int | None) -> int:
@@ -208,9 +227,11 @@ class Repo:
 
     async def record_violation(self, tenant_id: int, user_id: int, name: str) -> None:
         stmt = self._upsert(db.violators).values(tenant_id=tenant_id, day=today(), user_id=user_id, name=name, count=1)
-        await self._run(stmt.on_conflict_do_update(
-            index_elements=["tenant_id", "day", "user_id"], set_={"count": db.violators.c.count + 1, "name": name}
-        ))
+        await self._run(
+            stmt.on_conflict_do_update(
+                index_elements=["tenant_id", "day", "user_id"], set_={"count": db.violators.c.count + 1, "name": name}
+            )
+        )
 
     async def top_violators(self, tenant_id: int, days: int | None, limit: int = 5) -> list[tuple[str, int]]:
         return await self._top(db.violators, db.violators.c.count, tenant_id, days, limit)
@@ -221,26 +242,39 @@ class Repo:
         rows = await self._all(query.group_by(table.c.user_id).order_by(total.desc()).limit(limit))
         return [(name, int(count)) for name, count in rows]
 
-    async def add_pending(self, channel_id: int, user_id: int, tenant_id: int, username: str | None, approve_at: float) -> None:
+    async def add_pending(
+        self, channel_id: int, user_id: int, tenant_id: int, username: str | None, approve_at: float
+    ) -> None:
         values = {"tenant_id": tenant_id, "username": username, "approve_at": approve_at}
         stmt = self._upsert(db.pending).values(channel_id=channel_id, user_id=user_id, **values)
         await self._run(stmt.on_conflict_do_update(index_elements=["channel_id", "user_id"], set_=values))
 
     async def remove_pending(self, channel_id: int, user_id: int) -> None:
-        await self._run(delete(db.pending).where(db.pending.c.channel_id == channel_id, db.pending.c.user_id == user_id))
+        await self._run(
+            delete(db.pending).where(db.pending.c.channel_id == channel_id, db.pending.c.user_id == user_id)
+        )
 
     async def all_pending(self) -> list[tuple[int, int, int, str | None, float]]:
-        rows = await self._all(select(
-            db.pending.c.channel_id, db.pending.c.user_id, db.pending.c.tenant_id,
-            db.pending.c.username, db.pending.c.approve_at,
-        ))
+        rows = await self._all(
+            select(
+                db.pending.c.channel_id,
+                db.pending.c.user_id,
+                db.pending.c.tenant_id,
+                db.pending.c.username,
+                db.pending.c.approve_at,
+            )
+        )
         return [tuple(row) for row in rows]
 
     async def pending_count(self, tenant_id: int) -> int:
-        return (await self._one(select(func.count()).select_from(db.pending).where(db.pending.c.tenant_id == tenant_id)))[0]
+        return (
+            await self._one(select(func.count()).select_from(db.pending).where(db.pending.c.tenant_id == tenant_id))
+        )[0]
 
     async def stopwords(self, tenant_id: int) -> list[str]:
-        rows = await self._all(select(db.stopwords.c.word).where(db.stopwords.c.tenant_id == tenant_id).order_by(db.stopwords.c.word))
+        rows = await self._all(
+            select(db.stopwords.c.word).where(db.stopwords.c.tenant_id == tenant_id).order_by(db.stopwords.c.word)
+        )
         return [row[0] for row in rows]
 
     async def add_stopwords(self, tenant_id: int, words: list[str]) -> int:
@@ -251,7 +285,9 @@ class Repo:
         return len(fresh)
 
     async def remove_stopwords(self, tenant_id: int, words: list[str]) -> int:
-        return await self._run(delete(db.stopwords).where(db.stopwords.c.tenant_id == tenant_id, db.stopwords.c.word.in_(words)))
+        return await self._run(
+            delete(db.stopwords).where(db.stopwords.c.tenant_id == tenant_id, db.stopwords.c.word.in_(words))
+        )
 
     async def add_strike(self, tenant_id: int, user_id: int, window: float) -> int:
         now = time.time()
@@ -259,17 +295,26 @@ class Repo:
             delete(db.strikes).where(db.strikes.c.at < now - window),
             insert(db.strikes).values(tenant_id=tenant_id, user_id=user_id, at=now),
         )
-        query = select(func.count()).select_from(db.strikes).where(
-            db.strikes.c.tenant_id == tenant_id, db.strikes.c.user_id == user_id
+        query = (
+            select(func.count())
+            .select_from(db.strikes)
+            .where(db.strikes.c.tenant_id == tenant_id, db.strikes.c.user_id == user_id)
         )
         return (await self._one(query))[0]
 
     async def add_cleanup(self, chat_id: int, message_id: int, delete_at: float) -> None:
         stmt = self._upsert(db.cleanup).values(chat_id=chat_id, message_id=message_id, delete_at=delete_at)
-        await self._run(stmt.on_conflict_do_update(index_elements=["chat_id", "message_id"], set_={"delete_at": delete_at}))
+        await self._run(
+            stmt.on_conflict_do_update(index_elements=["chat_id", "message_id"], set_={"delete_at": delete_at})
+        )
 
     async def remove_cleanup(self, chat_id: int, message_id: int) -> None:
-        await self._run(delete(db.cleanup).where(db.cleanup.c.chat_id == chat_id, db.cleanup.c.message_id == message_id))
+        await self._run(
+            delete(db.cleanup).where(db.cleanup.c.chat_id == chat_id, db.cleanup.c.message_id == message_id)
+        )
 
     async def all_cleanups(self) -> list[tuple[int, int, float]]:
-        return [tuple(row) for row in await self._all(select(db.cleanup.c.chat_id, db.cleanup.c.message_id, db.cleanup.c.delete_at))]
+        return [
+            tuple(row)
+            for row in await self._all(select(db.cleanup.c.chat_id, db.cleanup.c.message_id, db.cleanup.c.delete_at))
+        ]
