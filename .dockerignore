@@ -4,8 +4,7 @@ venv
 .idea
 .git
 data
-bot.log
-bot.log.*
+tests
 *.bak
 __pycache__
 *.pyc

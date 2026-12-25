@@ -1,10 +1,30 @@
 services:
+  db:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: dobriy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: dobriy
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dobriy -d dobriy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   bot:
     build: .
-    container_name: tg-join-bot
+    container_name: dobriy-manager
     restart: always
     env_file:
       - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://dobriy:${POSTGRES_PASSWORD}@db/dobriy
+    depends_on:
+      db:
+        condition: service_healthy
     volumes:
       - ./data:/app/data
     stop_grace_period: 20s
@@ -13,3 +33,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  pgdata:

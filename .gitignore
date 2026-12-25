@@ -1,9 +1,9 @@
 .env
 
 data/
+*.db
 bot.log
 bot.log.*
-*.db
 
 __pycache__/
 *.pyc
