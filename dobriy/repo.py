@@ -1,0 +1,275 @@
+import json
+import time
+from dataclasses import dataclass
+from datetime import timedelta
+
+from sqlalchemy import delete, distinct, func, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from dobriy import db
+from dobriy.config import DEFAULT_SETTINGS, local_now
+
+STAT_KINDS = (
+    "join",
+    "approved",
+    "approve_failed",
+    "welcome_failed",
+    "left",
+    "grp_msg",
+    "grp_join",
+    "grp_left",
+    "mod_link",
+    "mod_forward",
+    "mod_stopword",
+    "mod_channel",
+    "mod_flood",
+    "mod_mute",
+)
+
+
+@dataclass(frozen=True)
+class ChatRef:
+    chat_id: int
+    tenant_id: int
+    kind: str
+    title: str
+
+
+def today() -> str:
+    return local_now().strftime("%Y-%m-%d")
+
+
+def since(days: int) -> str:
+    return (local_now() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+
+
+class Repo:
+    def __init__(self, engine: AsyncEngine):
+        self.engine = engine
+        self._upsert = pg_insert if engine.dialect.name == "postgresql" else sqlite_insert
+        self._chats: dict[int, ChatRef | None] = {}
+        self._tenant_chats: dict[int, dict[str, ChatRef]] = {}
+        self._settings: dict[int, dict[str, str]] = {}
+
+    async def close(self) -> None:
+        await self.engine.dispose()
+
+    async def _all(self, query) -> list:
+        async with self.engine.connect() as conn:
+            return list((await conn.execute(query)).all())
+
+    async def _one(self, query):
+        async with self.engine.connect() as conn:
+            return (await conn.execute(query)).first()
+
+    async def _run(self, *queries) -> int:
+        async with self.engine.begin() as conn:
+            count = 0
+            for query in queries:
+                result = await conn.execute(query)
+                count += max(result.rowcount or 0, 0)
+            return count
+
+    async def user_lang(self, user_id: int) -> str | None:
+        row = await self._one(select(db.users.c.lang).where(db.users.c.user_id == user_id))
+        return row[0] if row else None
+
+    async def set_user_lang(self, user_id: int, lang: str) -> None:
+        stmt = self._upsert(db.users).values(user_id=user_id, lang=lang)
+        await self._run(stmt.on_conflict_do_update(index_elements=["user_id"], set_={"lang": lang}))
+
+    async def create_tenant(self, owner_id: int, stopwords: list[str]) -> int:
+        async with self.engine.begin() as conn:
+            result = await conn.execute(insert(db.tenants).values(owner_id=owner_id, created_at=time.time()))
+            tenant_id = result.inserted_primary_key[0]
+            if stopwords:
+                await conn.execute(insert(db.stopwords), [{"tenant_id": tenant_id, "word": w} for w in stopwords])
+        return tenant_id
+
+    async def tenants_of(self, user_id: int) -> list[int]:
+        rows = await self._all(select(db.tenants.c.id).where(db.tenants.c.owner_id == user_id).order_by(db.tenants.c.id))
+        return [row[0] for row in rows]
+
+    async def owner_of(self, tenant_id: int) -> int | None:
+        row = await self._one(select(db.tenants.c.owner_id).where(db.tenants.c.id == tenant_id))
+        return row[0] if row else None
+
+    async def chats_of(self, tenant_id: int) -> dict[str, ChatRef]:
+        if tenant_id not in self._tenant_chats:
+            rows = await self._all(select(db.chats).where(db.chats.c.tenant_id == tenant_id))
+            self._tenant_chats[tenant_id] = {row.kind: ChatRef(row.chat_id, row.tenant_id, row.kind, row.title) for row in rows}
+        return self._tenant_chats[tenant_id]
+
+    async def all_chats(self) -> list[ChatRef]:
+        rows = await self._all(select(db.chats))
+        return [ChatRef(row.chat_id, row.tenant_id, row.kind, row.title) for row in rows]
+
+    async def chat(self, chat_id: int) -> ChatRef | None:
+        if chat_id not in self._chats:
+            row = await self._one(select(db.chats).where(db.chats.c.chat_id == chat_id))
+            self._chats[chat_id] = ChatRef(row.chat_id, row.tenant_id, row.kind, row.title) if row else None
+        return self._chats[chat_id]
+
+    async def attach_chat(self, tenant_id: int, chat_id: int, kind: str, title: str) -> None:
+        stmt = self._upsert(db.chats).values(chat_id=chat_id, tenant_id=tenant_id, kind=kind, title=title)
+        stmt = stmt.on_conflict_do_update(index_elements=["chat_id"], set_={"tenant_id": tenant_id, "kind": kind, "title": title})
+        await self._run(delete(db.chats).where(db.chats.c.tenant_id == tenant_id, db.chats.c.kind == kind), stmt)
+        self._chats = {k: v for k, v in self._chats.items() if v is None or v.tenant_id != tenant_id}
+        self._chats[chat_id] = ChatRef(chat_id, tenant_id, kind, title)
+        self._tenant_chats.clear()
+
+    async def detach_chat(self, chat_id: int) -> None:
+        await self._run(delete(db.chats).where(db.chats.c.chat_id == chat_id))
+        self._chats[chat_id] = None
+        self._tenant_chats.clear()
+
+    async def _load_settings(self, tenant_id: int) -> dict[str, str]:
+        if tenant_id not in self._settings:
+            rows = await self._all(select(db.settings.c.key, db.settings.c.value).where(db.settings.c.tenant_id == tenant_id))
+            self._settings[tenant_id] = {**DEFAULT_SETTINGS, **dict(rows)}
+        return self._settings[tenant_id]
+
+    async def setting(self, tenant_id: int, key: str) -> str:
+        return (await self._load_settings(tenant_id))[key]
+
+    async def enabled(self, tenant_id: int, key: str) -> bool:
+        return await self.setting(tenant_id, key) == "1"
+
+    async def set_setting(self, tenant_id: int, key: str, value: str) -> None:
+        stmt = self._upsert(db.settings).values(tenant_id=tenant_id, key=key, value=value)
+        await self._run(stmt.on_conflict_do_update(index_elements=["tenant_id", "key"], set_={"value": value}))
+        (await self._load_settings(tenant_id))[key] = value
+
+    async def toggle(self, tenant_id: int, key: str) -> bool:
+        value = not await self.enabled(tenant_id, key)
+        await self.set_setting(tenant_id, key, "1" if value else "0")
+        return value
+
+    async def json_setting(self, tenant_id: int, key: str) -> list:
+        return json.loads(await self.setting(tenant_id, key))
+
+    async def set_json_setting(self, tenant_id: int, key: str, value: list) -> None:
+        await self.set_setting(tenant_id, key, json.dumps(value, ensure_ascii=False))
+
+    async def incr(self, tenant_id: int, kind: str) -> None:
+        stmt = self._upsert(db.stats).values(tenant_id=tenant_id, day=today(), kind=kind, count=1)
+        await self._run(stmt.on_conflict_do_update(
+            index_elements=["tenant_id", "day", "kind"], set_={"count": db.stats.c.count + 1}
+        ))
+
+    def _period(self, table, tenant_id: int, days: int | None):
+        clauses = [table.c.tenant_id == tenant_id]
+        if days is not None:
+            clauses.append(table.c.day >= since(days))
+        return clauses
+
+    async def period(self, tenant_id: int, days: int | None) -> dict[str, int]:
+        query = select(db.stats.c.kind, func.sum(db.stats.c.count)).where(*self._period(db.stats, tenant_id, days))
+        rows = await self._all(query.group_by(db.stats.c.kind))
+        result = dict.fromkeys(STAT_KINDS, 0)
+        result.update({kind: int(total) for kind, total in rows})
+        return result
+
+    async def day_count(self, tenant_id: int, day: str, kind: str) -> int:
+        row = await self._one(select(db.stats.c.count).where(
+            db.stats.c.tenant_id == tenant_id, db.stats.c.day == day, db.stats.c.kind == kind
+        ))
+        return row[0] if row else 0
+
+    async def record_message(self, tenant_id: int, user_id: int, name: str) -> None:
+        now = local_now()
+        day = now.strftime("%Y-%m-%d")
+        stat = self._upsert(db.stats).values(tenant_id=tenant_id, day=day, kind="grp_msg", count=1)
+        act = self._upsert(db.activity).values(tenant_id=tenant_id, day=day, user_id=user_id, name=name, messages=1)
+        hour = self._upsert(db.hours).values(tenant_id=tenant_id, day=day, hour=now.hour, count=1)
+        await self._run(
+            stat.on_conflict_do_update(index_elements=["tenant_id", "day", "kind"], set_={"count": db.stats.c.count + 1}),
+            act.on_conflict_do_update(
+                index_elements=["tenant_id", "day", "user_id"],
+                set_={"messages": db.activity.c.messages + 1, "name": name},
+            ),
+            hour.on_conflict_do_update(index_elements=["tenant_id", "day", "hour"], set_={"count": db.hours.c.count + 1}),
+        )
+
+    async def active_users(self, tenant_id: int, days: int | None) -> int:
+        query = select(func.count(distinct(db.activity.c.user_id))).where(*self._period(db.activity, tenant_id, days))
+        return (await self._one(query))[0]
+
+    async def top_users(self, tenant_id: int, days: int | None, limit: int = 5) -> list[tuple[str, int]]:
+        return await self._top(db.activity, db.activity.c.messages, tenant_id, days, limit)
+
+    async def peak_hour(self, tenant_id: int, days: int | None) -> int | None:
+        total = func.sum(db.hours.c.count).label("total")
+        query = select(db.hours.c.hour, total).where(*self._period(db.hours, tenant_id, days))
+        row = await self._one(query.group_by(db.hours.c.hour).order_by(total.desc()).limit(1))
+        return row[0] if row else None
+
+    async def record_violation(self, tenant_id: int, user_id: int, name: str) -> None:
+        stmt = self._upsert(db.violators).values(tenant_id=tenant_id, day=today(), user_id=user_id, name=name, count=1)
+        await self._run(stmt.on_conflict_do_update(
+            index_elements=["tenant_id", "day", "user_id"], set_={"count": db.violators.c.count + 1, "name": name}
+        ))
+
+    async def top_violators(self, tenant_id: int, days: int | None, limit: int = 5) -> list[tuple[str, int]]:
+        return await self._top(db.violators, db.violators.c.count, tenant_id, days, limit)
+
+    async def _top(self, table, column, tenant_id: int, days: int | None, limit: int) -> list[tuple[str, int]]:
+        total = func.sum(column).label("total")
+        query = select(func.max(table.c.name), total).where(*self._period(table, tenant_id, days))
+        rows = await self._all(query.group_by(table.c.user_id).order_by(total.desc()).limit(limit))
+        return [(name, int(count)) for name, count in rows]
+
+    async def add_pending(self, channel_id: int, user_id: int, tenant_id: int, username: str | None, approve_at: float) -> None:
+        values = {"tenant_id": tenant_id, "username": username, "approve_at": approve_at}
+        stmt = self._upsert(db.pending).values(channel_id=channel_id, user_id=user_id, **values)
+        await self._run(stmt.on_conflict_do_update(index_elements=["channel_id", "user_id"], set_=values))
+
+    async def remove_pending(self, channel_id: int, user_id: int) -> None:
+        await self._run(delete(db.pending).where(db.pending.c.channel_id == channel_id, db.pending.c.user_id == user_id))
+
+    async def all_pending(self) -> list[tuple[int, int, int, str | None, float]]:
+        rows = await self._all(select(
+            db.pending.c.channel_id, db.pending.c.user_id, db.pending.c.tenant_id,
+            db.pending.c.username, db.pending.c.approve_at,
+        ))
+        return [tuple(row) for row in rows]
+
+    async def pending_count(self, tenant_id: int) -> int:
+        return (await self._one(select(func.count()).select_from(db.pending).where(db.pending.c.tenant_id == tenant_id)))[0]
+
+    async def stopwords(self, tenant_id: int) -> list[str]:
+        rows = await self._all(select(db.stopwords.c.word).where(db.stopwords.c.tenant_id == tenant_id).order_by(db.stopwords.c.word))
+        return [row[0] for row in rows]
+
+    async def add_stopwords(self, tenant_id: int, words: list[str]) -> int:
+        existing = set(await self.stopwords(tenant_id))
+        fresh = [w for w in dict.fromkeys(words) if w not in existing]
+        if fresh:
+            await self._run(insert(db.stopwords).values([{"tenant_id": tenant_id, "word": w} for w in fresh]))
+        return len(fresh)
+
+    async def remove_stopwords(self, tenant_id: int, words: list[str]) -> int:
+        return await self._run(delete(db.stopwords).where(db.stopwords.c.tenant_id == tenant_id, db.stopwords.c.word.in_(words)))
+
+    async def add_strike(self, tenant_id: int, user_id: int, window: float) -> int:
+        now = time.time()
+        await self._run(
+            delete(db.strikes).where(db.strikes.c.at < now - window),
+            insert(db.strikes).values(tenant_id=tenant_id, user_id=user_id, at=now),
+        )
+        query = select(func.count()).select_from(db.strikes).where(
+            db.strikes.c.tenant_id == tenant_id, db.strikes.c.user_id == user_id
+        )
+        return (await self._one(query))[0]
+
+    async def add_cleanup(self, chat_id: int, message_id: int, delete_at: float) -> None:
+        stmt = self._upsert(db.cleanup).values(chat_id=chat_id, message_id=message_id, delete_at=delete_at)
+        await self._run(stmt.on_conflict_do_update(index_elements=["chat_id", "message_id"], set_={"delete_at": delete_at}))
+
+    async def remove_cleanup(self, chat_id: int, message_id: int) -> None:
+        await self._run(delete(db.cleanup).where(db.cleanup.c.chat_id == chat_id, db.cleanup.c.message_id == message_id))
+
+    async def all_cleanups(self) -> list[tuple[int, int, float]]:
+        return [tuple(row) for row in await self._all(select(db.cleanup.c.chat_id, db.cleanup.c.message_id, db.cleanup.c.delete_at))]
