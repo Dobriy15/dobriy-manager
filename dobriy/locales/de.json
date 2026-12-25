@@ -144,5 +144,18 @@
   "rules_default": "1. Nur Admins posten Links, Weiterleitungen und Werbung.\n2. Kein Flood, kein Schreiben als Kanal.\n3. Verstöße werden gelöscht und stummgeschaltet: 10 Minuten, 1 Stunde, 1 Tag.",
   "group_welcome": "{names}, willkommen im Chat! Lies kurz die Regeln, es dauert nur ein paar Sekunden.",
   "rules_button": "Chat-Regeln",
-  "_stopwords": ["schnell geld verdienen", "passives einkommen", "ohne investition", "schreib mir privat", "casino", "krypto signale", "onlyfans"]
+  "_stopwords": [
+    "schnell geld verdienen",
+    "passives einkommen",
+    "ohne investition",
+    "schreib mir privat",
+    "casino",
+    "krypto signale",
+    "onlyfans"
+  ],
+  "bot_description": "Dobriy Manager betreut deinen Telegram-Kanal und Chat, während du streamst.\n\nEr nimmt Beitrittsanfragen an und begrüßt jeden neuen Abonnenten mit deiner Nachricht, deinen Links und deinem Video. Er hält den Chat frei von Links, Spam, Flood und Beiträgen fremder Kanäle und zeigt, wie dein Kanal wächst.\n\nDrücke Start, wähle eine Sprache und verbinde deinen Kanal mit zwei Fingertipps.",
+  "bot_short_description": "Beitrittsanfragen, Begrüßung, Chat-Moderation und Statistiken für Streamer.",
+  "cmd_start": "Steuerpult öffnen",
+  "cmd_stats": "Statistiken",
+  "cmd_cancel": "Aktuelle Bearbeitung abbrechen"
 }

@@ -23,6 +23,7 @@ from dobriy.config import DATABASE_URL, LOG_PATH, METRICS_PORT, TOKEN, WATCHDOG_
 from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
 from dobriy.panel import Panel
+from dobriy.profile import publish_profile
 from dobriy.repo import Repo
 from dobriy.tenants import Tenants
 from dobriy.welcome import RULES_PREFIX, GroupWelcome
@@ -101,6 +102,7 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
         restored = await join_requests.restore(app.bot)
         await welcome.restore(app.bot)
         background.append(asyncio.create_task(watchdog(app.bot)))
+        background.append(asyncio.create_task(publish_profile(app.bot)))
         logger.info(f"Dobriy Manager started | restored {restored} pending approvals")
 
     async def on_shutdown(app: Application) -> None:
