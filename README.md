@@ -1,5 +1,7 @@
 # Dobriy Manager
 
+Bot: [@DobriyManagerBot](https://t.me/DobriyManagerBot)
+
 Telegram bot for streamers. One shared bot serves many streamers: it approves join requests to their channels, greets new subscribers with the streamer's own message and links, moderates the channel's chat and shows how the channel grows. Every streamer sets it up and manages it from the bot, in their own language.
 
 ## Features
@@ -17,7 +19,7 @@ Telegram bot for streamers. One shared bot serves many streamers: it approves jo
 - **Rules for newcomers** (optional): a short welcome line in the chat with a "Rules" button that opens the rules in a pop-up; the line deletes itself after 2 minutes.
 - **Statistics** for today, 7 days, 30 days and all time: channel growth, chat activity, busiest hour, most active members, moderation actions and top violators.
 - **Everything is editable from the bot**: welcome text, buttons, video message, rules, stop words, allowed links, every moderation toggle, approval delay, pause.
-- **Languages**: English, Russian, Ukrainian, Spanish, German, French and Italian, separately for the streamer's panel and for subscribers.
+- **Languages**: English, Russian, Ukrainian, Spanish, German, French and Italian, separately for the streamer's panel and for subscribers. The bot's description, short description and command menu are published to Telegram in every language on startup, so nothing has to be filled in by hand in BotFather.
 
 ### Reliability
 
@@ -85,6 +87,7 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21, SQLAlch
 | `dobriy/db.py` | Database schema |
 | `dobriy/migrate.py` | Applies migrations: `python -m dobriy.migrate` |
 | `dobriy/metrics.py` | Prometheus metrics |
+| `dobriy/profile.py` | Publishes the bot description and command menu in every language |
 | `dobriy/repo.py` | Data access, cached per client |
 | `dobriy/tenants.py` | Connecting channels and chats to streamers, admin rights checks |
 | `dobriy/join_requests.py` | Join requests, welcome message, delayed approval |

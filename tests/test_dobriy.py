@@ -33,6 +33,7 @@ from dobriy.i18n import _catalogs, t
 from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
 from dobriy.panel import Panel
+from dobriy.profile import publish_profile
 from dobriy.repo import Repo
 from dobriy.tenants import Tenants
 from dobriy.welcome import GroupWelcome
@@ -510,12 +511,54 @@ def check_locales() -> None:
                     key,
                 )
         assert len(catalog["rules_default"]) <= 200, lang
+        assert len(catalog["bot_description"]) <= 512 and len(catalog["bot_short_description"]) <= 120, lang
+        assert all(1 <= len(catalog[f"cmd_{name}"]) <= 256 for name in ("start", "stats", "cancel")), lang
         assert catalog["_stopwords"], lang
     print(f"OK locales: {len(_catalogs)} languages, {len(reference)} keys each, placeholders match")
 
 
+class ProfileBot:
+    def __init__(self) -> None:
+        self.store: dict = {}
+        self.writes = 0
+
+    async def get_my_description(self, language_code=None):
+        return NS(description=self.store.get(("d", language_code), ""))
+
+    async def get_my_short_description(self, language_code=None):
+        return NS(short_description=self.store.get(("s", language_code), ""))
+
+    async def get_my_commands(self, scope=None, language_code=None):
+        return self.store.get(("c", language_code), [])
+
+    async def set_my_description(self, description, language_code=None):
+        self.store[("d", language_code)] = description
+        self.writes += 1
+
+    async def set_my_short_description(self, short_description, language_code=None):
+        self.store[("s", language_code)] = short_description
+        self.writes += 1
+
+    async def set_my_commands(self, commands, scope=None, language_code=None):
+        self.store[("c", language_code)] = list(commands)
+        self.writes += 1
+
+
+async def check_profile() -> None:
+    bot = ProfileBot()
+    await publish_profile(bot)
+    assert bot.writes == 3 * (len(_catalogs) + 1), bot.writes
+    assert "Dobriy Manager" in bot.store[("d", None)]
+    assert bot.store[("c", "ru")][0].description == _catalogs["ru"]["cmd_start"]
+    first = bot.writes
+    await publish_profile(bot)
+    assert bot.writes == first, "unchanged profile must not be sent again"
+    print(f"OK bot profile: description, short description and commands in {len(_catalogs)} languages, no resend")
+
+
 if __name__ == "__main__":
     check_locales()
+    asyncio.run(check_profile())
     jr_module.APPROVE_RETRY_SECONDS = 0.01
     for url in sys.argv[1:] or [f"sqlite+aiosqlite:///{os.environ['DATA_DIR']}/test.db"]:
         print(f"--- {url.split(':')[0]}")

@@ -144,5 +144,18 @@
   "rules_default": "1. Seuls les admins publient liens, transferts et pubs.\n2. Pas de flood, pas de messages en tant que chaîne.\n3. Infraction : message supprimé et sourdine de 10 min, 1 h, 1 jour.",
   "group_welcome": "{names}, bienvenue dans le chat ! Lis les règles, ça prend quelques secondes.",
   "rules_button": "Règles du chat",
-  "_stopwords": ["argent facile", "revenu passif", "sans investissement", "écris-moi en privé", "casino", "signaux crypto", "onlyfans"]
+  "_stopwords": [
+    "argent facile",
+    "revenu passif",
+    "sans investissement",
+    "écris-moi en privé",
+    "casino",
+    "signaux crypto",
+    "onlyfans"
+  ],
+  "bot_description": "Dobriy Manager gère ta chaîne et ton chat Telegram pendant que tu es en live.\n\nIl accepte les demandes d'adhésion et accueille chaque nouvel abonné avec ton message, tes liens et ta vidéo. Il garde le chat propre : pas de liens, de spam, de flood ni de messages d'autres chaînes, et montre comment ta chaîne grandit.\n\nAppuie sur Démarrer, choisis une langue et connecte ta chaîne en deux touches.",
+  "bot_short_description": "Demandes d'adhésion, accueil, modération du chat et statistiques pour streamers.",
+  "cmd_start": "Ouvrir le panneau de contrôle",
+  "cmd_stats": "Statistiques",
+  "cmd_cancel": "Annuler la modification en cours"
 }
