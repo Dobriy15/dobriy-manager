@@ -1,38 +1,193 @@
+name: dobriy-manager
+
+x-airflow: &airflow
+  image: ghcr.io/dobriy15/dobriy-manager-airflow:${IMAGE_TAG:-latest}
+  build: ./airflow
+  restart: unless-stopped
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: ${TIMEZONE:-Europe/Warsaw}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?run scripts/gen_env.py}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@db:5432/airflow
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?run scripts/gen_env.py}
+    AIRFLOW__API__WORKERS: "1"
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?run scripts/gen_env.py}
+    AIRFLOW__API_AUTH__JWT_ISSUER: dobriy-manager
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW_CONN_DOBRIY_DB: postgresql://dobriy:${POSTGRES_PASSWORD}@db:5432/dobriy
+    DOBRIY_PG_URL: postgresql://dobriy:${POSTGRES_PASSWORD}@db:5432/dobriy
+  volumes:
+    - airflow-logs:/opt/airflow/logs
+    - ${BACKUP_DIR:-./backups}:/backups
+  user: "50000:0"
+  depends_on:
+    db:
+      condition: service_healthy
+    airflow-init:
+      condition: service_completed_successfully
+
 services:
   db:
     image: postgres:16-alpine
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_USER: dobriy
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: dobriy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?set GRAFANA_DB_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    shm_size: 256mb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U dobriy -d dobriy"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
 
-  bot:
+  migrate:
+    image: ghcr.io/dobriy15/dobriy-manager:${IMAGE_TAG:-latest}
     build: .
-    container_name: dobriy-manager
-    restart: always
-    env_file:
-      - .env
+    command: ["python", "-m", "dobriy.migrate"]
+    env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://dobriy:${POSTGRES_PASSWORD}@db/dobriy
+    restart: "no"
     depends_on:
       db:
         condition: service_healthy
+
+  bot:
+    image: ghcr.io/dobriy15/dobriy-manager:${IMAGE_TAG:-latest}
+    build: .
+    container_name: dobriy-manager
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://dobriy:${POSTGRES_PASSWORD}@db/dobriy
+      METRICS_PORT: "9100"
     volumes:
-      - ./data:/app/data
-    stop_grace_period: 20s
+      - botdata:/app/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: 10m
+        max-file: "5"
+
+  airflow-init:
+    <<: *airflow
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - mkdir -p /opt/airflow/logs /backups && chown -R 50000:0 /opt/airflow/logs /backups && exec /entrypoint airflow version
+    user: "0:0"
+    restart: "no"
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?set AIRFLOW_ADMIN_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  airflow-apiserver:
+    <<: *airflow
+    command: api-server
+    ports:
+      - 127.0.0.1:8080:8080
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
+
+  prometheus:
+    image: prom/prometheus:v3.13.7
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+    ports:
+      - 127.0.0.1:9090:9090
+
+  node-exporter:
+    image: prom/node-exporter:v1.12.1
+    restart: unless-stopped
+    command: ["--path.rootfs=/host"]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: db:5432/dobriy?sslmode=disable
+      DATA_SOURCE_USER: dobriy
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:12.4.14
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/business.json
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - 127.0.0.1:3000:3000
+    depends_on:
+      - prometheus
+      - db
 
 volumes:
   pgdata:
+  botdata:
+  airflow-logs:
+  prometheus:
+  grafana:

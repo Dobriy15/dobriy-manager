@@ -73,7 +73,9 @@ class JoinRequests:
             await self.repo.incr(chat.tenant_id, "left")
             await self.cancel(key)
 
-    async def schedule(self, bot: Bot, key: Key, tenant_id: int, username: str | None, approve_at: float, save: bool = True) -> None:
+    async def schedule(
+        self, bot: Bot, key: Key, tenant_id: int, username: str | None, approve_at: float, save: bool = True
+    ) -> None:
         if save:
             await self.repo.add_pending(key[0], key[1], tenant_id, username, approve_at)
         stop = asyncio.Event()
@@ -114,7 +116,9 @@ class JoinRequests:
         channel_id, user_id = key
         if await self._stopped_within(stop, approve_at - time.time()):
             return
-        if not (await self.repo.enabled(tenant_id, "bot_enabled") and await self.repo.enabled(tenant_id, "auto_approve")):
+        if not (
+            await self.repo.enabled(tenant_id, "bot_enabled") and await self.repo.enabled(tenant_id, "auto_approve")
+        ):
             await self.repo.remove_pending(*key)
             return
 
@@ -152,7 +156,7 @@ class JoinRequests:
         try:
             await asyncio.wait_for(stop.wait(), timeout=seconds)
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     async def _send_welcome(self, bot: Bot, tenant_id: int, user_id: int) -> None:

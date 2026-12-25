@@ -3,6 +3,7 @@ from sqlalchemy import (
     Column,
     Float,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     String,
@@ -59,7 +60,7 @@ pending = Table(
     metadata,
     Column("channel_id", BigInteger, primary_key=True),
     Column("user_id", BigInteger, primary_key=True),
-    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
     Column("username", Text),
     Column("approve_at", Float, nullable=False),
 )
@@ -77,7 +78,8 @@ strikes = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
     Column("user_id", BigInteger, nullable=False),
-    Column("at", Float, nullable=False),
+    Column("at", Float, nullable=False, index=True),
+    Index("ix_strikes_tenant_user", "tenant_id", "user_id"),
 )
 
 activity = Table(
@@ -120,14 +122,3 @@ cleanup = Table(
 
 def make_engine(url: str) -> AsyncEngine:
     return create_async_engine(url, pool_pre_ping=True)
-
-
-async def create_schema(engine: AsyncEngine) -> None:
-    async with engine.begin() as conn:
-        await conn.run_sync(metadata.create_all)
-
-
-async def connect(url: str) -> AsyncEngine:
-    engine = make_engine(url)
-    await create_schema(engine)
-    return engine

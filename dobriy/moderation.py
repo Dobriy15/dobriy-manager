@@ -114,9 +114,9 @@ class Moderator:
             await self.repo.incr(tenant_id, f"mod_{reason}")
             await self.repo.record_violation(tenant_id, user.id, display_name(user))
             key = (chat.chat_id, user.id)
-            if self._register(self._violations[key], VIOLATION_SECONDS, VIOLATIONS_BEFORE_MUTE):
-                if await self.repo.enabled(tenant_id, "mod_mute"):
-                    await self._mute(bot, chat, user.id, f"{VIOLATIONS_BEFORE_MUTE} violations")
+            limit_reached = self._register(self._violations[key], VIOLATION_SECONDS, VIOLATIONS_BEFORE_MUTE)
+            if limit_reached and await self.repo.enabled(tenant_id, "mod_mute"):
+                await self._mute(bot, chat, user.id, f"{VIOLATIONS_BEFORE_MUTE} violations")
             return
 
         if update.message and await self.repo.enabled(tenant_id, "mod_flood"):

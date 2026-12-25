@@ -1,0 +1,56 @@
+groups:
+  - name: dobriy-manager
+    rules:
+      - alert: BotDown
+        expr: up{job="bot"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: The bot is not answering on its metrics port
+
+      - alert: BotNotReceivingUpdates
+        expr: sum(increase(dobriy_updates_total[30m])) == 0 and sum(dobriy_connected_chats) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: No Telegram updates for 30 minutes while chats are connected
+
+      - alert: TelegramApiUnreachable
+        expr: increase(dobriy_watchdog_failures_total[10m]) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: The watchdog failed to reach the Telegram API several times
+
+      - alert: ApprovalFailures
+        expr: increase(dobriy_events_total{kind="approve_failed"}[1h]) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 10 join requests failed to approve in the last hour
+
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: PostgreSQL is not reachable
+
+      - alert: DiskAlmostFull
+        expr: (node_filesystem_avail_bytes{mountpoint="/",fstype!="rootfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!="rootfs"}) < 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Less than 15% disk space left on the server
+
+      - alert: MemoryAlmostFull
+        expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) < 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Less than 10% memory available on the server

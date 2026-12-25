@@ -1,0 +1,102 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io/dobriy15
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: tag
+        run: echo "tag=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/dobriy-manager:${{ steps.tag.outputs.tag }}
+            ${{ env.REGISTRY }}/dobriy-manager:latest
+          cache-from: type=gha,scope=bot
+          cache-to: type=gha,mode=max,scope=bot
+      - uses: docker/build-push-action@v6
+        with:
+          context: airflow
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/dobriy-manager-airflow:${{ steps.tag.outputs.tag }}
+            ${{ env.REGISTRY }}/dobriy-manager-airflow:latest
+          cache-from: type=gha,scope=airflow
+          cache-to: type=gha,mode=max,scope=airflow
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: production
+    env:
+      APP_DIR: /srv/dobriy/app
+      TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+      TAG: ${{ needs.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: SSH key
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Copy stack files
+        run: |
+          tar -czf stack.tgz docker-compose.yml Makefile .env.example scripts infra/postgres infra/prometheus infra/grafana
+          scp stack.tgz "$TARGET:$APP_DIR/stack.tgz"
+          ssh "$TARGET" "cd $APP_DIR && tar -xzf stack.tgz && rm stack.tgz"
+      - name: Log the server in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | ssh "$TARGET" docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Pull images and restart
+        run: |
+          ssh "$TARGET" bash -s -- "$APP_DIR" "$TAG" <<'SCRIPT'
+          set -euo pipefail
+          cd "$1"
+          trap 'docker logout ghcr.io > /dev/null' EXIT
+          test -f .env || { echo ".env is missing on the server, run make env there first"; exit 1; }
+          if grep -q '^IMAGE_TAG=' .env; then sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$2/" .env; else echo "IMAGE_TAG=$2" >> .env; fi
+          docker compose pull --quiet
+          docker compose up -d --remove-orphans
+          for _ in $(seq 1 40); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' dobriy-manager 2>/dev/null || echo starting)"
+            [ "$status" = healthy ] && break
+            sleep 5
+          done
+          docker compose ps
+          [ "$status" = healthy ] || { docker compose logs --tail 100 bot migrate; exit 1; }
+          docker image prune -f > /dev/null
+          echo "deployed $2"
+          SCRIPT

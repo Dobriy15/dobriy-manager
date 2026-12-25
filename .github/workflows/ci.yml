@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.11"
+  AIRFLOW_VERSION: "3.4.1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dobriy
+          POSTGRES_PASSWORD: dobriy
+          POSTGRES_DB: dobriy
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dobriy" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PG_URL: postgresql+asyncpg://dobriy:dobriy@localhost:5432/dobriy
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Migrations upgrade, check, downgrade and upgrade again
+        env:
+          BOT_TOKEN: "1:ci"
+          DATABASE_URL: ${{ env.PG_URL }}
+        run: |
+          alembic upgrade head
+          alembic check
+          alembic downgrade base
+          alembic upgrade head
+      - name: End-to-end tests on SQLite and PostgreSQL
+        run: python tests/test_dobriy.py "sqlite+aiosqlite:///$RUNNER_TEMP/test.db" "$PG_URL"
+      - name: Airflow DAGs import and run against the test data
+        env:
+          AIRFLOW_HOME: ${{ runner.temp }}/airflow
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+          AIRFLOW_CONN_DOBRIY_DB: postgresql://dobriy:dobriy@localhost:5432/dobriy
+        run: |
+          python -m venv "$RUNNER_TEMP/afvenv"
+          "$RUNNER_TEMP/afvenv/bin/pip" install -q "apache-airflow==$AIRFLOW_VERSION" -r airflow/requirements.txt \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-$AIRFLOW_VERSION/constraints-3.11.txt"
+          "$RUNNER_TEMP/afvenv/bin/airflow" db migrate > /dev/null
+          "$RUNNER_TEMP/afvenv/bin/python" tests/test_dags.py --run
+
+  infra:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform format and validate
+        working-directory: infra/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+      - name: Prometheus config and alert rules
+        run: |
+          docker run --rm -v "$PWD/infra/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.13.7 check config /etc/prometheus/prometheus.yml
+      - name: Grafana dashboards are generated from the script
+        run: |
+          python infra/grafana/build_dashboards.py
+          git diff --exit-code infra/grafana/dashboards
+      - name: Compose file is valid
+        run: |
+          python scripts/gen_env.py
+          docker compose config --quiet
+
+  images:
+    runs-on: ubuntu-24.04
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Bot image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha,scope=bot
+          cache-to: type=gha,mode=max,scope=bot
+      - name: Airflow image
+        uses: docker/build-push-action@v6
+        with:
+          context: airflow
+          push: false
+          cache-from: type=gha,scope=airflow
+          cache-to: type=gha,mode=max,scope=airflow

@@ -1,0 +1,64 @@
+#cloud-config
+groups:
+  - docker
+
+users:
+  - name: dobriy
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${ssh_public_key}
+
+ssh_pwauth: false
+disable_root: true
+
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - unattended-upgrades
+  - fail2ban
+  - git
+  - make
+
+write_files:
+  - path: /etc/docker/daemon.json
+    content: |
+      {
+        "data-root": "${data_dir}/docker",
+        "log-driver": "json-file",
+        "log-opts": {"max-size": "10m", "max-file": "5"},
+        "live-restore": true
+      }
+  - path: /etc/systemd/system/docker.service.d/data-volume.conf
+    content: |
+      [Unit]
+      RequiresMountsFor=${data_dir}
+  - path: /etc/ssh/sshd_config.d/10-hardening.conf
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+swap:
+  filename: /swapfile
+  size: 2G
+
+runcmd:
+  - mkdir -p ${data_dir}
+  - for i in $(seq 1 60); do [ -e /dev/disk/by-id/scsi-0HC_Volume_${volume_id} ] && break; sleep 2; done
+  - echo "/dev/disk/by-id/scsi-0HC_Volume_${volume_id} ${data_dir} ext4 discard,nofail,defaults 0 0" >> /etc/fstab
+  - mount ${data_dir}
+  - mkdir -p ${data_dir}/docker ${data_dir}/app
+  - chown -R dobriy:dobriy ${data_dir}/app
+  - systemctl daemon-reload
+  - systemctl restart docker
+  - systemctl enable --now fail2ban
+  - systemctl restart ssh

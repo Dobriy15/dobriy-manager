@@ -1,15 +1,22 @@
+FROM python:3.11-slim AS build
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
+
 FROM python:3.11-slim
-
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    DATA_DIR=/app/data
-
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DATA_DIR=/app/data \
+    METRICS_PORT=9100
+RUN useradd --system --uid 10001 --home-dir /app dobriy \
+    && mkdir -p /app/data \
+    && chown dobriy /app/data
+COPY --from=build /install /usr/local
 WORKDIR /app
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY bot.py ./
+COPY alembic.ini ./
+COPY migrations ./migrations
 COPY dobriy ./dobriy
-
-CMD ["python", "bot.py"]
+USER dobriy
+EXPOSE 9100
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=3)"]
+CMD ["python", "-m", "dobriy"]
