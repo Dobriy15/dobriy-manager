@@ -60,7 +60,7 @@ class GroupWelcome:
     async def greet(self, bot: Bot, chat: ChatRef, user: User) -> None:
         tenant_id = chat.tenant_id
         if user.is_bot or not (
-            await self.repo.enabled(tenant_id, "bot_enabled") and await self.repo.enabled(tenant_id, "group_welcome")
+            await self.repo.running(tenant_id) and await self.repo.enabled(tenant_id, "group_welcome")
         ):
             return
 

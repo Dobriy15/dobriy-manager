@@ -1,6 +1,7 @@
 INSERT INTO analytics.tenant_overview (
     tenant_id, owner_id, channel_title, group_title, created_at, lang, bot_enabled, join_requests_30d,
-    approved_30d, left_channel_30d, messages_30d, moderation_actions_30d, last_activity_day, updated_at
+    approved_30d, left_channel_30d, messages_30d, moderation_actions_30d, last_activity_day, access,
+    access_until, auto_renew, stars_total, updated_at
 )
 SELECT
     t.id,
@@ -16,6 +17,14 @@ SELECT
     coalesce(sum(m.messages), 0),
     coalesce(sum(m.moderation_actions), 0),
     (SELECT max(day) FROM analytics.daily_tenant_metrics AS l WHERE l.tenant_id = t.id),
+    CASE
+        WHEN greatest(t.paid_until, t.trial_until) < extract(epoch FROM now()) THEN 'expired'
+        WHEN t.paid_until >= t.trial_until AND t.paid_until > 0 THEN 'paid'
+        ELSE 'trial'
+    END,
+    to_timestamp(greatest(t.paid_until, t.trial_until)),
+    t.sub_charge_id IS NOT NULL AND t.sub_canceled = 0 AND t.paid_until > extract(epoch FROM now()),
+    (SELECT coalesce(sum(p.stars), 0) FROM payments AS p WHERE p.tenant_id = t.id AND p.refunded_at IS NULL),
     now()
 FROM tenants AS t
 LEFT JOIN analytics.daily_tenant_metrics AS m ON m.tenant_id = t.id AND m.day > current_date - 30
@@ -33,4 +42,8 @@ ON CONFLICT (tenant_id) DO UPDATE SET
     messages_30d = EXCLUDED.messages_30d,
     moderation_actions_30d = EXCLUDED.moderation_actions_30d,
     last_activity_day = EXCLUDED.last_activity_day,
+    access = EXCLUDED.access,
+    access_until = EXCLUDED.access_until,
+    auto_renew = EXCLUDED.auto_renew,
+    stars_total = EXCLUDED.stars_total,
     updated_at = EXCLUDED.updated_at;

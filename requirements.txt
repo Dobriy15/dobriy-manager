@@ -1,4 +1,4 @@
-python-telegram-bot[rate-limiter]==21.6
+python-telegram-bot[rate-limiter]==22.8
 python-dotenv==1.0.1
 tzdata==2026.6
 sqlalchemy[asyncio]==2.1.10

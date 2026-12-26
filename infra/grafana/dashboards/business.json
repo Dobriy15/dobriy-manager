@@ -384,7 +384,7 @@
     },
     {
       "type": "row",
-      "title": "Channel growth",
+      "title": "Revenue",
       "id": 9,
       "collapsed": false,
       "gridPos": {
@@ -395,12 +395,406 @@
       }
     },
     {
-      "type": "timeseries",
-      "title": "Join requests and approvals",
+      "type": "stat",
+      "title": "Paying clients",
       "id": 10,
       "gridPos": {
         "x": 0,
         "y": 14,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT count(*) AS value FROM analytics.tenant_overview WHERE access = 'paid'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "none",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "In free trial",
+      "id": 11,
+      "gridPos": {
+        "x": 4,
+        "y": 14,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT count(*) AS value FROM analytics.tenant_overview WHERE access = 'trial'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "none",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Auto-renewal on",
+      "id": 12,
+      "gridPos": {
+        "x": 8,
+        "y": 14,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT count(*) AS value FROM analytics.tenant_overview WHERE auto_renew",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "none",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Revenue, Stars",
+      "id": 13,
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT coalesce(sum(revenue_stars), 0) AS value FROM analytics.platform_daily WHERE $__timeFilter(day)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "none",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Revenue, USD",
+      "id": 14,
+      "gridPos": {
+        "x": 16,
+        "y": 14,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT round(coalesce(sum(revenue_stars), 0) * 0.013) AS value FROM analytics.platform_daily WHERE $__timeFilter(day)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "none",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Ended, not renewed",
+      "id": 15,
+      "gridPos": {
+        "x": 20,
+        "y": 14,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT count(*) AS value FROM analytics.tenant_overview WHERE access = 'expired'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "none",
+        "graphMode": "area"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Revenue per day, Stars",
+      "id": 16,
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT day::timestamp AS time, revenue_stars AS \"Stars\" FROM analytics.platform_daily WHERE $__timeFilter(day) ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            },
+            "drawStyle": "bars"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Paying and trial clients",
+      "id": 17,
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics"
+          },
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT day::timestamp AS time, paying_clients AS \"Paying\", trial_clients AS \"Trial\" FROM analytics.platform_daily WHERE $__timeFilter(day) ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Channel growth",
+      "id": 18,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Join requests and approvals",
+      "id": 19,
+      "gridPos": {
+        "x": 0,
+        "y": 27,
         "w": 12,
         "h": 8
       },
@@ -449,10 +843,10 @@
     {
       "type": "timeseries",
       "title": "Net subscriber growth",
-      "id": 11,
+      "id": 20,
       "gridPos": {
         "x": 12,
-        "y": 14,
+        "y": 27,
         "w": 12,
         "h": 8
       },
@@ -497,11 +891,11 @@
     {
       "type": "row",
       "title": "Chat activity",
-      "id": 12,
+      "id": 21,
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 35,
         "w": 24,
         "h": 1
       }
@@ -509,10 +903,10 @@
     {
       "type": "timeseries",
       "title": "Messages and active members",
-      "id": 13,
+      "id": 22,
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -557,10 +951,10 @@
     {
       "type": "barchart",
       "title": "Messages by hour, last 30 days",
-      "id": 14,
+      "id": 23,
       "gridPos": {
         "x": 12,
-        "y": 23,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -592,10 +986,10 @@
     {
       "type": "timeseries",
       "title": "Chat members joined and left",
-      "id": 15,
+      "id": 24,
       "gridPos": {
         "x": 0,
-        "y": 31,
+        "y": 44,
         "w": 12,
         "h": 8
       },
@@ -640,10 +1034,10 @@
     {
       "type": "timeseries",
       "title": "Moderation",
-      "id": 16,
+      "id": 25,
       "gridPos": {
         "x": 12,
-        "y": 31,
+        "y": 44,
         "w": 12,
         "h": 8
       },
@@ -692,11 +1086,11 @@
     {
       "type": "row",
       "title": "Clients",
-      "id": 17,
+      "id": 26,
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 39,
+        "y": 52,
         "w": 24,
         "h": 1
       }
@@ -704,10 +1098,10 @@
     {
       "type": "table",
       "title": "Clients, last 30 days",
-      "id": 18,
+      "id": 27,
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 53,
         "w": 24,
         "h": 10
       },
@@ -724,7 +1118,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "format": "table",
-          "rawSql": "SELECT tenant_id AS \"ID\", channel_title AS \"Channel\", group_title AS \"Chat\", lang AS \"Lang\", bot_enabled AS \"Running\", join_requests_30d AS \"Join requests\", approved_30d AS \"Approved\", left_channel_30d AS \"Left\", messages_30d AS \"Messages\", moderation_actions_30d AS \"Moderation\", last_activity_day AS \"Last activity\", created_at AS \"Since\" FROM analytics.tenant_overview WHERE (${client} = 0 OR tenant_id = ${client}) ORDER BY join_requests_30d DESC, messages_30d DESC",
+          "rawSql": "SELECT tenant_id AS \"ID\", channel_title AS \"Channel\", group_title AS \"Chat\", lang AS \"Lang\", bot_enabled AS \"Running\", access AS \"Access\", access_until AS \"Until\", auto_renew AS \"Auto-renewal\", stars_total AS \"Stars paid\", join_requests_30d AS \"Join requests\", approved_30d AS \"Approved\", left_channel_30d AS \"Left\", messages_30d AS \"Messages\", moderation_actions_30d AS \"Moderation\", last_activity_day AS \"Last activity\", created_at AS \"Since\" FROM analytics.tenant_overview WHERE (${client} = 0 OR tenant_id = ${client}) ORDER BY join_requests_30d DESC, messages_30d DESC",
           "refId": "A"
         }
       ],

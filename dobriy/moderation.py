@@ -95,7 +95,7 @@ class Moderator:
         if update.message and not sender_chat and user and not user.is_bot:
             await self.repo.record_message(tenant_id, user.id, display_name(user))
 
-        if not (await self.repo.enabled(tenant_id, "bot_enabled") and await self.repo.enabled(tenant_id, "moderation")):
+        if not (await self.repo.running(tenant_id) and await self.repo.enabled(tenant_id, "moderation")):
             return
 
         channel = (await self.repo.chats_of(tenant_id)).get("channel")

@@ -7,13 +7,16 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
+from dobriy.billing import Billing, date_text, discount, stars
 from dobriy.config import (
     APPROVE_DELAY_CHOICES,
     BUTTONS_MAX,
     CHANNEL_RIGHTS,
     GROUP_RIGHTS,
     LANGUAGES,
+    PLANS,
     RULES_MAX_LENGTH,
+    TRIAL_DAYS,
     WELCOME_MAX_LENGTH,
     local_now,
 )
@@ -38,6 +41,8 @@ TOGGLES = (
     "mod_channels",
     "mod_mute",
     "group_welcome",
+    "captcha",
+    "digest",
 )
 EDIT_SCREENS = {
     "welcome_text": "wl",
@@ -76,10 +81,11 @@ def parse_button(text: str) -> dict | None:
 
 
 class Panel:
-    def __init__(self, repo: Repo, tenants: Tenants, moderator: Moderator):
+    def __init__(self, repo: Repo, tenants: Tenants, moderator: Moderator, billing: Billing):
         self.repo = repo
         self.tenants = tenants
         self.moderator = moderator
+        self.billing = billing
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
@@ -173,6 +179,11 @@ class Panel:
         if name == "ul" and arg in LANGUAGES:
             await self.repo.set_user_lang(user_id, arg)
             return "", "m"
+        if name == "renew" and arg in ("on", "off"):
+            changed = await self.billing.set_auto_renew(context.bot, tenant_id, arg == "on")
+            if not changed:
+                return t(lang, "renew_failed"), "sub"
+            return t(lang, "renew_on_done" if arg == "on" else "renew_off_done"), "sub"
         return "", action
 
     async def handle_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -271,7 +282,7 @@ class Panel:
                 [button(t(lang, "btn_language"), "home_lang")],
             ]
         )
-        return t(lang, "onboard_text"), keyboard
+        return f"{t(lang, 'onboard_text')}\n\n{t(lang, 'onboard_trial', days=TRIAL_DAYS)}", keyboard
 
     @staticmethod
     def _add_url(bot: Bot, kind: str) -> str:
@@ -313,6 +324,10 @@ class Panel:
             return text, InlineKeyboardMarkup(keyboard.inline_keyboard + ((button(t(lang, "btn_back"), p + "m"),),))
         if kind == "con":
             return await self._connection_screen(bot, tenant_id, lang)
+        if kind == "sub":
+            return await self._subscription_screen(tenant_id, lang)
+        if kind == "pay" and arg in PLANS:
+            return await self._pay_screen(bot, tenant_id, lang, arg)
         if kind == "ask":
             back = EDIT_SCREENS.get(arg, "set")
             return t(lang, f"ask_{arg}"), InlineKeyboardMarkup([[button(t(lang, "btn_back"), p + back)]])
@@ -329,10 +344,16 @@ class Panel:
         deleted = s["mod_link"] + s["mod_forward"] + s["mod_stopword"] + s["mod_channel"] + s["mod_flood"]
 
         title = escape(channel.title if channel else group.title if group else "Dobriy Manager")
+        access = await self.repo.access(tenant_id)
+        if not access.active:
+            status = t(lang, "status_expired")
+        else:
+            status = t(lang, "status_running" if enabled else "status_paused")
         lines = [
             f"<b>{title}</b>",
             "",
-            t(lang, "status_running" if enabled else "status_paused"),
+            status,
+            self._access_line(access, lang),
             t(lang, "line_auto_on", delay=delay_label(lang, delay)) if auto else t(lang, "line_auto_off"),
             t(
                 lang,
@@ -350,12 +371,75 @@ class Panel:
             [button(t(lang, "btn_channel"), p + "ch:1"), button(t(lang, "btn_chat"), p + "gr:1")],
             [button(t(lang, "btn_moderation"), p + "md:1"), button(t(lang, "btn_settings"), p + "set")],
             [button(t(lang, "btn_pause" if enabled else "btn_resume"), p + "pause")],
+            [button(t(lang, "btn_subscription"), p + "sub")],
             [button(t(lang, "btn_connect"), p + "con"), button(t(lang, "btn_language"), p + "ul")],
             [button(t(lang, "btn_refresh"), p + "m")],
         ]
         if len(await self.repo.tenants_of(await self.repo.owner_of(tenant_id))) > 1:
             rows.append([button(t(lang, "btn_my_channels"), "home")])
         return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def _access_line(access, lang: str) -> str:
+        if access.kind == "owner":
+            return t(lang, "access_owner")
+        if not access.active:
+            return t(lang, "access_expired", date=date_text(access.until))
+        key = "access_trial" if access.kind == "trial" else "access_paid"
+        return t(lang, key, date=date_text(access.until), days=access.days_left)
+
+    async def _subscription_screen(self, tenant_id: int, lang: str) -> Screen:
+        p = f"t{tenant_id}:"
+        access = await self.repo.access(tenant_id)
+        lines = [f"<b>{t(lang, 'sub_title')}</b>", "", self._access_line(access, lang)]
+        if access.kind == "paid" and access.active and access.sub_charge_id:
+            lines.append(t(lang, "renew_state_on" if access.recurring else "renew_state_off"))
+        if not access.active:
+            lines += ["", t(lang, "sub_expired_hint")]
+        lines += [
+            "",
+            f"<b>{t(lang, 'sub_prices')}</b>",
+            t(lang, "price_m1", stars=stars(PLANS["m1"]["stars"])),
+            t(lang, "price_long", months=6, stars=stars(PLANS["m6"]["stars"]), discount=discount("m6")),
+            t(lang, "price_long", months=12, stars=stars(PLANS["m12"]["stars"]), discount=discount("m12")),
+            "",
+            t(lang, "sub_hint"),
+        ]
+        rows = []
+        if access.kind != "owner":
+            if not access.recurring:
+                rows.append([button(t(lang, "btn_buy_m1", stars=stars(PLANS["m1"]["stars"])), p + "pay:m1")])
+            rows.append(
+                [
+                    button(t(lang, "btn_buy_long", months=6), p + "pay:m6"),
+                    button(t(lang, "btn_buy_long", months=12), p + "pay:m12"),
+                ]
+            )
+            if access.active and access.sub_charge_id:
+                rows.append(
+                    [
+                        button(
+                            t(lang, "btn_renew_off" if access.recurring else "btn_renew_on"),
+                            p + ("renew:off" if access.recurring else "renew:on"),
+                        )
+                    ]
+                )
+        rows.append([button(t(lang, "btn_back"), p + "m")])
+        return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+    async def _pay_screen(self, bot: Bot, tenant_id: int, lang: str, plan: str) -> Screen:
+        p = f"t{tenant_id}:"
+        link = await self.billing.invoice_link(bot, tenant_id, plan, lang)
+        key = "pay_m1" if PLANS[plan]["recurring"] else "pay_long"
+        months = PLANS[plan]["days"] // 30
+        text = t(lang, key, stars=stars(PLANS[plan]["stars"]), months=months)
+        if PLANS[plan]["recurring"] is False and (await self.repo.access(tenant_id)).recurring:
+            text += "\n\n" + t(lang, "pay_cancels_renew")
+        rows = [
+            [InlineKeyboardButton(t(lang, "btn_pay", stars=stars(PLANS[plan]["stars"])), url=link)],
+            [button(t(lang, "btn_back"), p + "sub")],
+        ]
+        return text, InlineKeyboardMarkup(rows)
 
     async def _warnings(self, tenant_id: int, lang: str) -> list[str]:
         chats = await self.repo.chats_of(tenant_id)
@@ -480,6 +564,7 @@ class Panel:
             t(lang, "md_flood", n=fmt(s["mod_flood"])),
             t(lang, "md_channel", n=fmt(s["mod_channel"])),
             t(lang, "md_mute", n=fmt(s["mod_mute"])),
+            t(lang, "md_captcha", passed=fmt(s["captcha_pass"]), kicked=fmt(s["captcha_kick"])),
         ]
         lines += self._ranking(t(lang, "md_top"), await self.repo.top_violators(tenant_id, days))
         lines += await self._warnings(tenant_id, lang)

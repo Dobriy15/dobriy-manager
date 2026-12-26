@@ -8,7 +8,7 @@ from dobriy.i18n import t
 
 logger = logging.getLogger(__name__)
 
-COMMANDS = ("start", "stats", "cancel")
+COMMANDS = ("start", "stats", "cancel", "paysupport", "terms")
 
 
 def commands(lang: str) -> list[BotCommand]:

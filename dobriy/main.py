@@ -14,14 +14,19 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    PreCheckoutQueryHandler,
     TypeHandler,
     filters,
 )
 
 from dobriy import db, metrics
+from dobriy.billing import Billing
+from dobriy.captcha import CAPTCHA_PREFIX, Captcha
 from dobriy.config import DATABASE_URL, LOG_PATH, METRICS_PORT, TOKEN, WATCHDOG_FAILURES, WATCHDOG_INTERVAL
+from dobriy.digest import Digest
 from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
+from dobriy.owner import OwnerPanel
 from dobriy.panel import Panel
 from dobriy.profile import publish_profile
 from dobriy.repo import Repo
@@ -35,6 +40,7 @@ ALLOWED_UPDATES = [
     "message",
     "edited_message",
     "callback_query",
+    "pre_checkout_query",
 ]
 
 
@@ -92,7 +98,11 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     join_requests = JoinRequests(repo)
     moderator = Moderator(repo)
     welcome = GroupWelcome(repo)
-    panel = Panel(repo, tenants, moderator)
+    billing = Billing(repo, tenants)
+    captcha = Captcha(repo)
+    digest = Digest(repo, tenants)
+    panel = Panel(repo, tenants, moderator, billing)
+    owner = OwnerPanel(repo, tenants, billing)
     background: list[asyncio.Task] = []
 
     async def on_startup(app: Application) -> None:
@@ -101,14 +111,18 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
         await tenants.restore_rights(app.bot, await repo.all_chats())
         restored = await join_requests.restore(app.bot)
         await welcome.restore(app.bot)
+        await captcha.restore(app.bot)
         background.append(asyncio.create_task(watchdog(app.bot)))
         background.append(asyncio.create_task(publish_profile(app.bot)))
+        background.append(asyncio.create_task(billing.reminders_loop(app.bot)))
+        background.append(asyncio.create_task(digest.loop(app.bot)))
         logger.info(f"Dobriy Manager started | restored {restored} pending approvals")
 
     async def on_shutdown(app: Application) -> None:
         for task in background:
             task.cancel()
         await welcome.stop()
+        await captcha.stop()
         saved = await join_requests.stop()
         await repo.close()
         logger.info(f"Dobriy Manager stopped | {saved} pending approvals saved")
@@ -128,15 +142,33 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     app.add_handler(ChatMemberHandler(tenants.handle_bot_status, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatJoinRequestHandler(join_requests.handle_join_request))
     app.add_handler(ChatMemberHandler(join_requests.handle_member_update, ChatMemberHandler.CHAT_MEMBER))
+
+    async def private_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await owner.handle_text(update, context):
+            await panel.handle_text(update, context)
+
+    async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        context.user_data.pop("owner_await", None)
+        context.user_data.pop("broadcast", None)
+        await panel.cancel(update, context)
+
+    app.add_handler(PreCheckoutQueryHandler(billing.pre_checkout))
+    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, billing.successful_payment))
     app.add_handler(CommandHandler(["start", "stats"], panel.start, filters=private))
-    app.add_handler(CommandHandler("cancel", panel.cancel, filters=private))
+    app.add_handler(CommandHandler("cancel", cancel, filters=private))
+    app.add_handler(CommandHandler("paysupport", billing.paysupport, filters=private))
+    app.add_handler(CommandHandler("terms", billing.terms, filters=private))
+    app.add_handler(CommandHandler("admin", owner.command, filters=private))
     app.add_handler(CallbackQueryHandler(welcome.show_rules, pattern=f"^{RULES_PREFIX}"))
+    app.add_handler(CallbackQueryHandler(owner.callback, pattern="^o:"))
+    app.add_handler(CallbackQueryHandler(captcha.callback, pattern=f"^{CAPTCHA_PREFIX}"))
     app.add_handler(CallbackQueryHandler(panel.callback))
-    app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, panel.handle_text))
+    app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, private_text))
     app.add_handler(MessageHandler(private & filters.VIDEO_NOTE, panel.handle_video_note))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGES, moderator.handle_message))
     app.add_handler(ChatMemberHandler(moderator.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=1)
     app.add_handler(ChatMemberHandler(welcome.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=2)
+    app.add_handler(ChatMemberHandler(captcha.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=3)
     app.add_error_handler(on_error)
     return app
 

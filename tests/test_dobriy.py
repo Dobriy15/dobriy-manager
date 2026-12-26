@@ -10,7 +10,7 @@ from types import SimpleNamespace as NS
 
 os.environ.setdefault("BOT_TOKEN", "8000000000:AAFAKE_TOKEN_abcdef")
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
-os.environ.setdefault("OWNER_IDS", "")
+os.environ.setdefault("OWNER_IDS", "777")
 os.environ.setdefault("METRICS_PORT", "0")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -22,16 +22,21 @@ from telegram import (
     Message,
     MessageEntity,
     MessageOriginChannel,
+    SuccessfulPayment,
     User,
 )
 from telegram.error import Forbidden
 
 from dobriy import db, migrate
 from dobriy import join_requests as jr_module
-from dobriy.config import LANGUAGES
+from dobriy.billing import Billing, parse_payload
+from dobriy.captcha import Captcha
+from dobriy.config import DAY, LANGUAGES, PLANS, TRIAL_DAYS
+from dobriy.digest import Digest
 from dobriy.i18n import _catalogs, t
 from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
+from dobriy.owner import OwnerPanel
 from dobriy.panel import Panel
 from dobriy.profile import publish_profile
 from dobriy.repo import Repo
@@ -58,7 +63,7 @@ class FakeBot:
         self.next_id = 5000
 
     async def get_chat(self, chat_id):
-        return NS(linked_chat_id=self.linked.get(chat_id), title=f"chat{chat_id}")
+        return NS(linked_chat_id=self.linked.get(chat_id), title=f"chat{chat_id}", permissions=None)
 
     async def get_chat_member(self, chat_id, user_id):
         rights = self.rights.get(
@@ -96,8 +101,17 @@ class FakeBot:
     async def delete_messages(self, chat_id, message_ids):
         self.calls.append(("delete_many", chat_id, tuple(message_ids)))
 
-    async def restrict_chat_member(self, chat_id, user_id, permissions, until_date):
+    async def restrict_chat_member(self, chat_id, user_id, permissions, until_date=None):
+        if until_date is None:
+            self.calls.append(("restrict", chat_id, user_id, permissions.can_send_messages))
+            return
         self.calls.append(("mute", chat_id, user_id, until_date - int(time.time())))
+
+    async def ban_chat_member(self, chat_id, user_id, until_date=None):
+        self.calls.append(("ban", chat_id, user_id))
+
+    async def unban_chat_member(self, chat_id, user_id, only_if_banned=False):
+        self.calls.append(("unban", chat_id, user_id, only_if_banned))
 
     async def ban_chat_sender_chat(self, chat_id, sender_chat_id):
         self.calls.append(("ban_chat", chat_id, sender_chat_id))
@@ -119,6 +133,18 @@ class FakeBot:
 
     async def approve_chat_join_request(self, chat_id, user_id):
         self.calls.append(("approve", chat_id, user_id))
+
+    async def create_invoice_link(self, title, description, payload, currency, prices, subscription_period=None):
+        self.calls.append(("invoice", payload, currency, prices[0].amount, subscription_period))
+        return f"https://t.me/$invoice-{payload}"
+
+    async def edit_user_star_subscription(self, user_id, telegram_payment_charge_id, is_canceled):
+        self.calls.append(("sub_edit", user_id, telegram_payment_charge_id, is_canceled))
+        return True
+
+    async def refund_star_payment(self, user_id, telegram_payment_charge_id):
+        self.calls.append(("refund", user_id, telegram_payment_charge_id))
+        return True
 
 
 def count(bot, kind, *args):
@@ -230,13 +256,15 @@ async def main(url: str) -> None:
     joins = JoinRequests(repo)
     moderator = Moderator(repo)
     welcome = GroupWelcome(repo)
-    panel = Panel(repo, tenants, moderator)
+    billing = Billing(repo, tenants)
+    panel = Panel(repo, tenants, moderator, billing)
+    owner = OwnerPanel(repo, tenants, billing)
     a, b = Chatter(panel, bot, A), Chatter(panel, bot, B)
 
     text, kb = await a.start()
     assert [btn.callback_data for row in kb.inline_keyboard for btn in row] == [f"lang:{c}" for c in LANGUAGES]
     text, kb = await a.press("lang:ru")
-    assert text == t("ru", "onboard_text")
+    assert text.startswith(t("ru", "onboard_text")) and t("ru", "onboard_trial", days=TRIAL_DAYS) in text
     add = a.data_for(t("ru", "btn_add_channel"))
     assert add == "https://t.me/DobriyManagerBot?startchannel&admin=invite_users"
     assert a.data_for(t("ru", "btn_add_group")).endswith(
@@ -462,7 +490,15 @@ async def main(url: str) -> None:
     assert await repo.chat(G2) is None and "group" not in await repo.chats_of(tb)
     print("OK bot removed from a chat: chat detached, owner notified")
 
+    await check_billing(repo, bot, ctx, panel, joins, billing, owner, ta, tb)
+    await check_captcha(engine, repo, bot, ctx, ta)
+    await check_digest(repo, bot, tenants, ta, tb)
+
     screens = [
+        "sub",
+        "pay:m1",
+        "pay:m6",
+        "pay:m12",
         "m",
         "ch:1",
         "ch:7",
@@ -497,7 +533,242 @@ async def main(url: str) -> None:
             )
     print(f"OK {len(screens)} panel screens render in all {len(LANGUAGES)} languages, no emoji, within Telegram limits")
 
+    owner_screens = ["h", "cl:1", f"c:{ta}", "py:1", "bcask"]
+    for lang in LANGUAGES:
+        for screen in owner_screens:
+            text, kb = await owner.render(lang, screen)
+            assert len(text) < 4096 and all(
+                len(btn.callback_data or "") <= 64 for row in kb.inline_keyboard for btn in row
+            )
+    print(f"OK {len(owner_screens)} owner panel screens render in all {len(LANGUAGES)} languages")
+
     await repo.close()
+
+
+def paid(user_id, tenant_id, plan, charge, recurring=False, first=False, expires=None):
+    payment = SuccessfulPayment(
+        "XTR",
+        PLANS[plan]["stars"],
+        f"dm:{tenant_id}:{plan}",
+        charge,
+        "",
+        subscription_expiration_date=expires,
+        is_recurring=recurring or None,
+        is_first_recurring=first or None,
+    )
+    replies = []
+
+    async def reply_text(text, **kw):
+        replies.append(text)
+
+    update = NS(
+        effective_message=NS(successful_payment=payment, reply_text=reply_text),
+        effective_user=User(user_id, "P", False, language_code="ru"),
+    )
+    return update, replies
+
+
+async def checkout(billing, ctx, user_id, payload, amount, currency="XTR"):
+    answers = []
+
+    async def answer(ok, error_message=None):
+        answers.append((ok, error_message))
+
+    query = NS(
+        from_user=User(user_id, "P", False, language_code="ru"),
+        invoice_payload=payload,
+        currency=currency,
+        total_amount=amount,
+        answer=answer,
+    )
+    await billing.pre_checkout(NS(pre_checkout_query=query), ctx)
+    return answers[0][0]
+
+
+async def check_billing(repo, bot, ctx, panel, joins, billing, owner, ta, tb):
+    now = time.time()
+    access = await repo.access(ta)
+    assert access.kind == "trial" and access.active and access.days_left == TRIAL_DAYS
+    extra = await repo.create_tenant(A, [])
+    assert not (await repo.access(extra)).active
+    print("OK trial: 7 days for a streamer's first channel, none for extra channels of the same account")
+
+    await repo.update_tenant(tb, trial_until=now - 10)
+    before = count(bot, "approve", C2)
+    await joins.handle_join_request(NS(chat_join_request=NS(chat=NS(id=C2), from_user=NS(id=7100, username="e"))), ctx)
+    await asyncio.sleep(0.05)
+    assert not await repo.running(tb) and (C2, 7100) not in joins.tasks and count(bot, "approve", C2) == before
+    text, _ = await panel.render(bot, tb, "ru", "m")
+    assert t("ru", "status_expired") in text
+    print("OK expired access: join requests stay for manual review, panel shows the subscription ended")
+
+    assert parse_payload(f"dm:{tb}:m6") == (tb, "m6") and parse_payload("dm:x:m6") is None
+    assert await checkout(billing, ctx, B, f"dm:{tb}:m6", PLANS["m6"]["stars"])
+    assert not await checkout(billing, ctx, B, f"dm:{tb}:m6", 1)
+    assert not await checkout(billing, ctx, B, f"dm:{tb}:m6", PLANS["m6"]["stars"], currency="USD")
+    assert not await checkout(billing, ctx, B, "dm:99999:m6", PLANS["m6"]["stars"])
+    print("OK pre-checkout accepts only a known client, plan, price and Stars currency")
+
+    update, replies = paid(B, tb, "m6", "ch-1")
+    await billing.successful_payment(update, ctx)
+    access = await repo.access(tb)
+    assert access.kind == "paid" and access.active and access.days_left in (183, 184) and await repo.running(tb)
+    await billing.successful_payment(update, ctx)
+    assert len(await repo.payments(tb)) == 1 and len(replies) == 1
+    print("OK one-time payment extends access by the plan, a repeated payment update is ignored")
+
+    update, _ = paid(A, ta, "m6", "ch-2")
+    await billing.successful_payment(update, ctx)
+    trial_until = (await repo.tenant(ta)).trial_until
+    assert abs((await repo.tenant(ta)).paid_until - (trial_until + 183 * DAY)) < 5
+    print("OK paying during the trial keeps the remaining trial days")
+
+    first_until = now + 30 * DAY
+    update, _ = paid(B, tb, "m1", "sub-1", recurring=True, first=True, expires=int(first_until))
+    await billing.successful_payment(update, ctx)
+    access = await repo.access(tb)
+    assert access.recurring and access.sub_charge_id == "sub-1" and access.sub_user_id == B
+    b_chat = Chatter(panel, bot, B)
+    await b_chat.press(f"t{tb}:renew:off")
+    assert ("sub_edit", B, "sub-1", True) in bot.calls and not (await repo.access(tb)).recurring
+    await b_chat.press(f"t{tb}:renew:on")
+    assert ("sub_edit", B, "sub-1", False) in bot.calls and (await repo.access(tb)).recurring
+    renew, _ = paid(B, tb, "m1", "sub-2", recurring=True, expires=int(first_until + 400 * DAY))
+    await billing.successful_payment(renew, ctx)
+    assert abs((await repo.tenant(tb)).paid_until - (first_until + 400 * DAY)) < 2
+    assert (await repo.tenant(tb)).sub_charge_id == "sub-1"
+    update, _ = paid(B, tb, "m12", "ch-3")
+    await billing.successful_payment(update, ctx)
+    assert not (await repo.access(tb)).recurring
+    print("OK monthly subscription: auto-renewal off and on, renewals extend access, a long plan turns it off")
+
+    await b_chat.press(f"t{tb}:pay:m1")
+    assert ("invoice", f"dm:{tb}:m1", "XTR", PLANS["m1"]["stars"], 30 * DAY) in bot.calls
+    await b_chat.press(f"t{tb}:pay:m12")
+    assert ("invoice", f"dm:{tb}:m12", "XTR", PLANS["m12"]["stars"], None) in bot.calls
+    assert b_chat.data_for(t("en", "btn_pay", stars="14 200")).startswith("https://t.me/$invoice")
+    print("OK invoices: monthly plan as a 30-day Stars subscription, long plans as one payment")
+
+    stranger = Chatter(owner, bot, A)
+    await stranger.press("o:h")
+    assert stranger.screen is None
+    boss = Chatter(owner, bot, 777)
+    text, _ = await boss.press("o:h")
+    assert t("en", "own_title") in text
+    before = (await repo.tenant(tb)).paid_until
+    await boss.press(f"o:g:{tb}:7")
+    assert abs((await repo.tenant(tb)).paid_until - before - 7 * DAY) < 2
+    payment = next(p for p in await repo.payments(tb) if p.charge_id == "ch-3")
+    before = (await repo.tenant(tb)).paid_until
+    await boss.press(f"o:rf:{payment.id}")
+    await boss.press(f"o:rfy:{payment.id}")
+    assert ("refund", B, "ch-3") in bot.calls and (await repo.payment(payment.id)).refunded_at
+    assert abs(before - (await repo.tenant(tb)).paid_until - 365 * DAY) < 2
+    stars_total, _ = await repo.revenue()
+    assert stars_total == 2 * PLANS["m6"]["stars"] + 2 * PLANS["m1"]["stars"]
+    print("OK owner panel: only for owners, gift days, refund returns Stars and removes the paid days")
+
+    await boss.press("o:bc")
+    await boss.send("Hello from Dobriy Manager")
+    await boss.press("o:bcy")
+    await asyncio.gather(*owner.broadcasts)
+    hello = [s.chat_id for s in bot.sent if s.text == "Hello from Dobriy Manager"]
+    assert sorted(hello) == sorted([A, B])
+    print("OK broadcast reaches every streamer once after a preview and confirmation")
+
+    for tenant_id in (ta, tb):
+        await repo.update_tenant(tenant_id, paid_until=0, trial_until=0, sub_charge_id=None, notice="")
+    await repo.update_tenant(tb, paid_until=time.time() + 2 * DAY)
+    sent_before = len(bot.sent)
+    assert await billing.send_reminders(bot) >= 1
+    reminders = [s for s in bot.sent[sent_before:] if s.chat_id == B]
+    assert len(reminders) == 1 and "Title -2001" in reminders[0].text
+    assert await billing.send_reminders(bot) == 0
+    await repo.update_tenant(tb, paid_until=time.time() - 60)
+    await billing.send_reminders(bot)
+    assert len([s for s in bot.sent[sent_before:] if s.chat_id == B]) == 2
+    await repo.update_tenant(ta, paid_until=time.time() + 365 * DAY)
+    await repo.update_tenant(tb, paid_until=time.time() + 365 * DAY, notice="")
+    print("OK reminders: 3 days before, at the end, each only once")
+
+
+def joined(chat_id, user_id, by=None):
+    user = User(user_id, f"new{user_id}", False)
+    return NS(
+        chat_member=NS(
+            chat=NS(id=chat_id),
+            from_user=User(by or user_id, "x", False),
+            old_chat_member=ChatMemberLeft(user),
+            new_chat_member=ChatMemberMember(user),
+        )
+    )
+
+
+async def captcha_press(captcha, bot, user_id, data):
+    answers = []
+
+    async def answer(text=None, show_alert=False):
+        answers.append(text)
+
+    query = NS(from_user=User(user_id, "x", False), data=data, answer=answer)
+    await captcha.callback(NS(callback_query=query), NS(bot=bot))
+    return answers[-1]
+
+
+async def check_captcha(engine, repo, bot, ctx, ta):
+    captcha = Captcha(repo)
+    await captcha.handle_member_update(joined(G1, 8101), ctx)
+    assert not count(bot, "restrict", G1, 8101)
+    await repo.set_setting(ta, "captcha", "1")
+    await captcha.handle_member_update(joined(G1, 8102, by=A), ctx)
+    assert not count(bot, "restrict", G1, 8102)
+    await captcha.handle_member_update(joined(G1, 8101), ctx)
+    assert ("restrict", G1, 8101, False) in bot.calls
+    challenge = [m for m in bot.sent if m.chat_id == G1 and m.markup and "cap:" in str(m.markup.to_dict())][-1]
+    data = challenge.markup.inline_keyboard[0][0].callback_data
+    lang = await repo.setting(ta, "lang")
+    assert data == f"cap:{G1}:8101" and t(lang, "captcha_button") == challenge.markup.inline_keyboard[0][0].text
+    assert await captcha_press(captcha, bot, 8999, data) == t(lang, "captcha_not_you")
+    assert await captcha_press(captcha, bot, 8101, data) == t(lang, "captcha_ok")
+    assert ("restrict", G1, 8101, True) in bot.calls and count(bot, "delete", G1, challenge.message_id) == 1
+    assert (8101 not in [k[1] for k in captcha.tasks]) and await repo.pop_captcha(G1, 8101) is None
+
+    await captcha.handle_member_update(joined(G1, 8103), ctx)
+    await captcha.expire(bot, (G1, 8103))
+    assert count(bot, "ban", G1, 8103) == 1 and ("unban", G1, 8103, True) in bot.calls
+    period = await repo.period(ta, 1)
+    assert period["captcha_pass"] == 1 and period["captcha_kick"] == 1
+
+    await captcha.handle_member_update(joined(G1, 8104), ctx)
+    await captcha.stop()
+    restarted = Captcha(Repo(engine))
+    assert await restarted.restore(bot) == 1 and (G1, 8104) in restarted.tasks
+    await restarted.stop()
+    await repo.pop_captcha(G1, 8104)
+    await repo.set_setting(ta, "captcha", "0")
+    print("OK captcha: newcomers are muted until they tap the button, others are removed, survives a restart")
+
+
+async def check_digest(repo, bot, tenants, ta, tb):
+    from datetime import datetime
+
+    from dobriy.config import TIMEZONE
+
+    digest = Digest(repo, tenants)
+    text = await digest.build(ta, "ru")
+    assert "Title -1001" in text and t("ru", "digest_hint") in text
+    assert t("ru", "digest_top", names="").split(":")[0] in text
+    monday = datetime(2027, 1, 4, 10, 30, tzinfo=TIMEZONE)
+    sunday = datetime(2027, 1, 3, 10, 30, tzinfo=TIMEZONE)
+    assert await digest.send_due(bot, sunday) == 0
+    before = len(bot.sent)
+    assert await digest.send_due(bot, monday) == 2
+    assert {m.chat_id for m in bot.sent[before:]} == {A, B}
+    assert await digest.send_due(bot, monday) == 0
+    await repo.set_setting(ta, "digest", "0")
+    assert await digest.send_due(bot, datetime(2027, 1, 11, 11, 0, tzinfo=TIMEZONE)) == 1
+    await repo.set_setting(ta, "digest", "1")
+    print("OK weekly digest: Monday morning, once per week, only for active clients who keep it on")
 
 
 def check_locales() -> None:

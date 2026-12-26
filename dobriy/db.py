@@ -20,6 +20,12 @@ tenants = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("owner_id", BigInteger, nullable=False, index=True),
     Column("created_at", Float, nullable=False),
+    Column("trial_until", Float, nullable=False, server_default="0"),
+    Column("paid_until", Float, nullable=False, server_default="0"),
+    Column("sub_user_id", BigInteger),
+    Column("sub_charge_id", Text),
+    Column("sub_canceled", Integer, nullable=False, server_default="0"),
+    Column("notice", String(32), nullable=False, server_default=""),
 )
 
 chats = Table(
@@ -117,6 +123,31 @@ cleanup = Table(
     Column("chat_id", BigInteger, primary_key=True),
     Column("message_id", BigInteger, primary_key=True),
     Column("delete_at", Float, nullable=False),
+)
+
+payments = Table(
+    "payments",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("user_id", BigInteger, nullable=False),
+    Column("charge_id", Text, nullable=False, unique=True),
+    Column("plan", String(16), nullable=False),
+    Column("stars", Integer, nullable=False),
+    Column("days", Integer, nullable=False),
+    Column("recurring", Integer, nullable=False, server_default="0"),
+    Column("created_at", Float, nullable=False, index=True),
+    Column("refunded_at", Float),
+)
+
+captcha = Table(
+    "captcha",
+    metadata,
+    Column("chat_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
+    Column("message_id", BigInteger),
+    Column("deadline", Float, nullable=False),
 )
 
 

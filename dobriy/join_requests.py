@@ -43,7 +43,7 @@ class JoinRequests:
         tenant_id, user = chat.tenant_id, request.from_user
         await self.repo.incr(tenant_id, "join")
         logger.info(f"JOIN REQUEST | tenant={tenant_id} | user_id={user.id} | @{user.username}")
-        if not await self.repo.enabled(tenant_id, "bot_enabled"):
+        if not await self.repo.running(tenant_id):
             return
 
         key = (chat.chat_id, user.id)
@@ -116,9 +116,7 @@ class JoinRequests:
         channel_id, user_id = key
         if await self._stopped_within(stop, approve_at - time.time()):
             return
-        if not (
-            await self.repo.enabled(tenant_id, "bot_enabled") and await self.repo.enabled(tenant_id, "auto_approve")
-        ):
+        if not (await self.repo.running(tenant_id) and await self.repo.enabled(tenant_id, "auto_approve")):
             await self.repo.remove_pending(*key)
             return
 

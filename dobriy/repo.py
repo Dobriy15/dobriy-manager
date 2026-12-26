@@ -3,13 +3,13 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import delete, distinct, func, insert, select
+from sqlalchemy import delete, distinct, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from dobriy import db
-from dobriy.config import DEFAULT_SETTINGS, local_now
+from dobriy.config import DAY, DEFAULT_SETTINGS, OWNER_IDS, TRIAL_DAYS, local_now
 from dobriy.metrics import EVENTS
 
 STAT_KINDS = (
@@ -27,7 +27,26 @@ STAT_KINDS = (
     "mod_channel",
     "mod_flood",
     "mod_mute",
+    "captcha_pass",
+    "captcha_kick",
 )
+
+
+@dataclass(frozen=True)
+class Access:
+    kind: str
+    until: float
+    recurring: bool = False
+    sub_user_id: int | None = None
+    sub_charge_id: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.kind == "owner" or self.until > time.time()
+
+    @property
+    def days_left(self) -> int:
+        return max(0, int((self.until - time.time() + DAY - 1) // DAY))
 
 
 @dataclass(frozen=True)
@@ -53,6 +72,7 @@ class Repo:
         self._chats: dict[int, ChatRef | None] = {}
         self._tenant_chats: dict[int, dict[str, ChatRef]] = {}
         self._settings: dict[int, dict[str, str]] = {}
+        self._access: dict[int, Access] = {}
 
     async def close(self) -> None:
         await self.engine.dispose()
@@ -82,8 +102,13 @@ class Repo:
         await self._run(stmt.on_conflict_do_update(index_elements=["user_id"], set_={"lang": lang}))
 
     async def create_tenant(self, owner_id: int, stopwords: list[str]) -> int:
+        now = time.time()
+        first = not await self.tenants_of(owner_id)
+        trial_until = now + TRIAL_DAYS * DAY if first else now
         async with self.engine.begin() as conn:
-            result = await conn.execute(insert(db.tenants).values(owner_id=owner_id, created_at=time.time()))
+            result = await conn.execute(
+                insert(db.tenants).values(owner_id=owner_id, created_at=now, trial_until=trial_until)
+            )
             tenant_id = result.inserted_primary_key[0]
             if stopwords:
                 await conn.execute(insert(db.stopwords), [{"tenant_id": tenant_id, "word": w} for w in stopwords])
@@ -98,6 +123,66 @@ class Repo:
     async def owner_of(self, tenant_id: int) -> int | None:
         row = await self._one(select(db.tenants.c.owner_id).where(db.tenants.c.id == tenant_id))
         return row[0] if row else None
+
+    async def tenant(self, tenant_id: int):
+        return await self._one(select(db.tenants).where(db.tenants.c.id == tenant_id))
+
+    async def all_tenants(self) -> list:
+        return await self._all(select(db.tenants).order_by(db.tenants.c.id.desc()))
+
+    async def access(self, tenant_id: int) -> Access:
+        if tenant_id not in self._access:
+            row = await self.tenant(tenant_id)
+            if row is None:
+                return Access("expired", 0.0)
+            self._access[tenant_id] = self._make_access(row)
+        return self._access[tenant_id]
+
+    @staticmethod
+    def _make_access(row) -> Access:
+        if row.owner_id in OWNER_IDS:
+            return Access("owner", float("inf"))
+        recurring = bool(row.sub_charge_id) and not row.sub_canceled
+        common = {"recurring": recurring, "sub_user_id": row.sub_user_id, "sub_charge_id": row.sub_charge_id}
+        if row.paid_until >= row.trial_until and row.paid_until > 0:
+            return Access("paid", row.paid_until, **common)
+        return Access("trial", row.trial_until, **common)
+
+    async def running(self, tenant_id: int) -> bool:
+        return await self.enabled(tenant_id, "bot_enabled") and (await self.access(tenant_id)).active
+
+    async def update_tenant(self, tenant_id: int, **values) -> None:
+        await self._run(update(db.tenants).where(db.tenants.c.id == tenant_id).values(**values))
+        self._access.pop(tenant_id, None)
+
+    async def add_payment(self, **values) -> int | None:
+        exists = await self._one(select(db.payments.c.id).where(db.payments.c.charge_id == values["charge_id"]))
+        if exists:
+            return None
+        async with self.engine.begin() as conn:
+            result = await conn.execute(insert(db.payments).values(created_at=time.time(), **values))
+            return result.inserted_primary_key[0]
+
+    async def payment(self, payment_id: int):
+        return await self._one(select(db.payments).where(db.payments.c.id == payment_id))
+
+    async def payments(self, tenant_id: int | None = None, limit: int = 20, offset: int = 0) -> list:
+        query = select(db.payments).order_by(db.payments.c.id.desc()).limit(limit).offset(offset)
+        if tenant_id is not None:
+            query = query.where(db.payments.c.tenant_id == tenant_id)
+        return await self._all(query)
+
+    async def mark_refunded(self, payment_id: int) -> None:
+        await self._run(update(db.payments).where(db.payments.c.id == payment_id).values(refunded_at=time.time()))
+
+    async def revenue(self, days: int | None = None) -> tuple[int, int]:
+        query = select(func.coalesce(func.sum(db.payments.c.stars), 0), func.count()).where(
+            db.payments.c.refunded_at.is_(None), db.payments.c.stars > 0
+        )
+        if days is not None:
+            query = query.where(db.payments.c.created_at >= time.time() - days * DAY)
+        row = await self._one(query)
+        return int(row[0]), int(row[1])
 
     async def chats_of(self, tenant_id: int) -> dict[str, ChatRef]:
         if tenant_id not in self._tenant_chats:
@@ -299,6 +384,37 @@ class Repo:
             select(func.count())
             .select_from(db.strikes)
             .where(db.strikes.c.tenant_id == tenant_id, db.strikes.c.user_id == user_id)
+        )
+        return (await self._one(query))[0]
+
+    async def add_captcha(self, chat_id: int, user_id: int, tenant_id: int, message_id, deadline: float) -> None:
+        values = {"tenant_id": tenant_id, "message_id": message_id, "deadline": deadline}
+        stmt = self._upsert(db.captcha).values(chat_id=chat_id, user_id=user_id, **values)
+        await self._run(stmt.on_conflict_do_update(index_elements=["chat_id", "user_id"], set_=values))
+
+    async def pop_captcha(self, chat_id: int, user_id: int):
+        row = await self._one(
+            select(db.captcha).where(db.captcha.c.chat_id == chat_id, db.captcha.c.user_id == user_id)
+        )
+        if row is not None:
+            await self._run(delete(db.captcha).where(db.captcha.c.chat_id == chat_id, db.captcha.c.user_id == user_id))
+        return row
+
+    async def all_captchas(self) -> list:
+        return await self._all(select(db.captcha))
+
+    async def period_between(self, tenant_id: int, first_day: str, last_day: str) -> dict[str, int]:
+        query = select(db.stats.c.kind, func.sum(db.stats.c.count)).where(
+            db.stats.c.tenant_id == tenant_id, db.stats.c.day >= first_day, db.stats.c.day <= last_day
+        )
+        rows = await self._all(query.group_by(db.stats.c.kind))
+        result = dict.fromkeys(STAT_KINDS, 0)
+        result.update({kind: int(total) for kind, total in rows})
+        return result
+
+    async def active_between(self, tenant_id: int, first_day: str, last_day: str) -> int:
+        query = select(func.count(distinct(db.activity.c.user_id))).where(
+            db.activity.c.tenant_id == tenant_id, db.activity.c.day >= first_day, db.activity.c.day <= last_day
         )
         return (await self._one(query))[0]
 

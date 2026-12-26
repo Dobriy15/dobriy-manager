@@ -241,6 +241,67 @@ def business() -> dict:
             ],
             width=24,
         ),
+        lay.row("Revenue"),
+        stat(
+            lay,
+            "Paying clients",
+            sql("SELECT count(*) AS value FROM analytics.tenant_overview WHERE access = 'paid'", "table"),
+        ),
+        stat(
+            lay,
+            "In free trial",
+            sql("SELECT count(*) AS value FROM analytics.tenant_overview WHERE access = 'trial'", "table"),
+        ),
+        stat(
+            lay,
+            "Auto-renewal on",
+            sql("SELECT count(*) AS value FROM analytics.tenant_overview WHERE auto_renew", "table"),
+        ),
+        stat(
+            lay,
+            "Revenue, Stars",
+            sql(
+                "SELECT coalesce(sum(revenue_stars), 0) AS value FROM analytics.platform_daily "
+                "WHERE $__timeFilter(day)",
+                "table",
+            ),
+        ),
+        stat(
+            lay,
+            "Revenue, USD",
+            sql(
+                "SELECT round(coalesce(sum(revenue_stars), 0) * 0.013) AS value FROM analytics.platform_daily "
+                "WHERE $__timeFilter(day)",
+                "table",
+            ),
+            "currencyUSD",
+        ),
+        stat(
+            lay,
+            "Ended, not renewed",
+            sql("SELECT count(*) AS value FROM analytics.tenant_overview WHERE access = 'expired'", "table"),
+        ),
+        series(
+            lay,
+            "Revenue per day, Stars",
+            [
+                sql(
+                    'SELECT day::timestamp AS time, revenue_stars AS "Stars" '
+                    "FROM analytics.platform_daily WHERE $__timeFilter(day) ORDER BY 1"
+                )
+            ],
+            stacked=True,
+        ),
+        series(
+            lay,
+            "Paying and trial clients",
+            [
+                sql(
+                    'SELECT day::timestamp AS time, paying_clients AS "Paying", trial_clients AS "Trial" '
+                    "FROM analytics.platform_daily WHERE $__timeFilter(day) ORDER BY 1"
+                )
+            ],
+        ),
         lay.row("Channel growth"),
         series(
             lay,
@@ -318,7 +379,9 @@ def business() -> dict:
             [
                 sql(
                     'SELECT tenant_id AS "ID", channel_title AS "Channel", group_title AS "Chat", lang AS "Lang", '
-                    'bot_enabled AS "Running", join_requests_30d AS "Join requests", approved_30d AS "Approved", '
+                    'bot_enabled AS "Running", access AS "Access", access_until AS "Until", '
+                    'auto_renew AS "Auto-renewal", stars_total AS "Stars paid", '
+                    'join_requests_30d AS "Join requests", approved_30d AS "Approved", '
                     'left_channel_30d AS "Left", messages_30d AS "Messages", '
                     'moderation_actions_30d AS "Moderation", last_activity_day AS "Last activity", '
                     'created_at AS "Since" FROM analytics.tenant_overview WHERE '
