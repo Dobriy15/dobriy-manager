@@ -171,6 +171,7 @@ class OwnerPanel:
         day, _ = await self.repo.revenue(1)
         month, month_count = await self.repo.revenue(30)
         total, _ = await self.repo.revenue()
+        invited, rewarded = await self.repo.referral_totals()
         lines = [
             t(lang, "own_title"),
             "",
@@ -187,6 +188,7 @@ class OwnerPanel:
             t(lang, "own_revenue", d1=stars(day), d30=stars(month), all=stars(total)),
             t(lang, "own_payments_count", n=month_count),
             t(lang, "own_revenue_usd", usd=f"{total * STAR_USD:,.0f}".replace(",", " ")),
+            t(lang, "own_referrals", invited=invited, paid=rewarded),
         ]
         rows = [
             [button(t(lang, "btn_own_clients"), "o:cl:1"), button(t(lang, "btn_own_payments"), "o:py:1")],
@@ -268,7 +270,8 @@ class OwnerPanel:
         return "\n".join(lines), InlineKeyboardMarkup(rows)
 
     def _payment_line(self, lang: str, p) -> str:
-        plan = t(lang, "own_gift_label") if p.plan == "gift" else p.plan
+        labels = {"gift": "own_gift_label", "referral": "own_referral_label"}
+        plan = t(lang, labels[p.plan]) if p.plan in labels else p.plan
         state = t(lang, "own_refunded") if p.refunded_at else ""
         return t(
             lang,

@@ -1,12 +1,15 @@
+import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from html import escape
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
+from dobriy import charts
+from dobriy.antiraid import AntiRaid, raid_active
 from dobriy.billing import Billing, date_text, discount, stars
 from dobriy.config import (
     APPROVE_DELAY_CHOICES,
@@ -15,6 +18,8 @@ from dobriy.config import (
     GROUP_RIGHTS,
     LANGUAGES,
     PLANS,
+    REF_REWARD_DAYS,
+    REF_TRIAL_BONUS_DAYS,
     RULES_MAX_LENGTH,
     TRIAL_DAYS,
     WELCOME_MAX_LENGTH,
@@ -23,8 +28,10 @@ from dobriy.config import (
 from dobriy.i18n import LANGUAGE_NAMES, t
 from dobriy.join_requests import welcome_text
 from dobriy.moderation import Moderator
+from dobriy.posts import Posts
 from dobriy.repo import Repo
 from dobriy.tenants import Tenants
+from dobriy.ui import Screen, button, delay_label, fmt, parse_button, percent
 from dobriy.welcome import rules_text
 
 logger = logging.getLogger("dobriy")
@@ -42,6 +49,7 @@ TOGGLES = (
     "mod_mute",
     "group_welcome",
     "captcha",
+    "antiraid",
     "digest",
 )
 EDIT_SCREENS = {
@@ -52,44 +60,57 @@ EDIT_SCREENS = {
     "sw_add": "sw",
     "sw_del": "sw",
     "ln_add": "ln",
+    "post_new": "po",
+    "announce": "an",
+    "post_button": "po",
+    "post_date": "pl",
 }
-Screen = tuple[str, InlineKeyboardMarkup]
-
-
-def fmt(number: int) -> str:
-    return f"{number:,}".replace(",", " ")
-
-
-def percent(part: int, total: int) -> str:
-    return f"{part * 100 / total:.0f}%" if total else "0%"
-
-
-def button(text: str, data: str) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text, callback_data=data)
-
-
-def delay_label(lang: str, seconds: int) -> str:
-    return t(lang, "delay_now") if seconds == 0 else t(lang, "delay_min", n=seconds // 60)
-
-
-def parse_button(text: str) -> dict | None:
-    name, sep, url = text.partition("|")
-    name, url = name.strip(), url.strip()
-    if not sep or not name or not url.startswith(("https://", "http://")) or len(name) > 40:
-        return None
-    return {"text": name, "url": url}
+POST_ACTIONS = (
+    "ponew",
+    "anset",
+    "anpub",
+    "ansch",
+    "ptg",
+    "ppin",
+    "pbtn",
+    "pbdel",
+    "pprev",
+    "pnow",
+    "pat",
+    "pdate",
+    "pcan",
+    "pdel",
+)
+POST_SCREENS = ("po", "pe", "pt", "pl", "an")
+WEEKDAYS = ("wd_mon", "wd_tue", "wd_wed", "wd_thu", "wd_fri", "wd_sat", "wd_sun")
+CHART_DAYS = {"7": 7, "30": 30, "0": 90, "1": 7}
 
 
 class Panel:
-    def __init__(self, repo: Repo, tenants: Tenants, moderator: Moderator, billing: Billing):
+    def __init__(
+        self,
+        repo: Repo,
+        tenants: Tenants,
+        moderator: Moderator,
+        billing: Billing,
+        posts: Posts,
+        antiraid: AntiRaid,
+    ):
         self.repo = repo
         self.tenants = tenants
         self.moderator = moderator
         self.billing = billing
+        self.posts = posts
+        self.antiraid = antiraid
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
         context.user_data.pop("await", None)
+        payload = context.args[0] if getattr(context, "args", None) else ""
+        referrer = int(payload[3:]) if payload.startswith("ref") and payload[3:].isdigit() else None
+        new_user = referrer is not None and not await self.repo.tenants_of(user.id)
+        if new_user and await self.repo.add_referral(user.id, referrer):
+            logger.info(f"REFERRAL | user_id={user.id} | referrer={referrer}")
         if await self.repo.user_lang(user.id) is None:
             text, keyboard = self._language_screen(await self.tenants.lang_of(user.id, user.language_code), "lang")
         else:
@@ -143,6 +164,15 @@ class Panel:
         self, context: ContextTypes.DEFAULT_TYPE, user_id: int, tenant_id: int, lang: str, action: str
     ) -> tuple[str, str]:
         name, _, arg = action.partition(":")
+        if name in POST_ACTIONS:
+            return await self.posts.apply(context, user_id, tenant_id, lang, action)
+        if name == "raidoff":
+            await self.antiraid.unlock(context.bot, tenant_id)
+            return t(lang, "raid_off_done"), "m"
+        if name == "chart" and arg.partition(":")[0] in ("ch", "gr"):
+            kind, _, period = arg.partition(":")
+            sent = await self.send_chart(context.bot, user_id, tenant_id, lang, kind, period)
+            return t(lang, "chart_sent" if sent else "chart_empty"), f"st:{period}"
         if name == "pause":
             running = await self.repo.toggle(tenant_id, "bot_enabled")
             return t(lang, "toast_running" if running else "toast_paused"), "m"
@@ -328,6 +358,12 @@ class Panel:
             return await self._subscription_screen(tenant_id, lang)
         if kind == "pay" and arg in PLANS:
             return await self._pay_screen(bot, tenant_id, lang, arg)
+        if kind in POST_SCREENS:
+            return await self.posts.render(bot, tenant_id, lang, screen)
+        if kind == "st":
+            return await self._analytics_screen(tenant_id, lang, arg or "30")
+        if kind == "rf":
+            return await self._referral_screen(bot, tenant_id, lang)
         if kind == "ask":
             back = EDIT_SCREENS.get(arg, "set")
             return t(lang, f"ask_{arg}"), InlineKeyboardMarkup([[button(t(lang, "btn_back"), p + back)]])
@@ -367,16 +403,162 @@ class Panel:
             t(lang, "sum_mod", deleted=fmt(deleted), mutes=fmt(s["mod_mute"])),
         ]
         lines += await self._warnings(tenant_id, lang)
-        rows = [
+        rows = []
+        if await raid_active(self.repo, tenant_id):
+            lines += ["", t(lang, "raid_active")]
+            rows.append([button(t(lang, "btn_raid_off"), p + "raidoff")])
+        rows += [
             [button(t(lang, "btn_channel"), p + "ch:1"), button(t(lang, "btn_chat"), p + "gr:1")],
-            [button(t(lang, "btn_moderation"), p + "md:1"), button(t(lang, "btn_settings"), p + "set")],
+            [button(t(lang, "btn_analytics"), p + "st:30"), button(t(lang, "btn_moderation"), p + "md:1")],
+            [button(t(lang, "btn_posts"), p + "po"), button(t(lang, "btn_settings"), p + "set")],
             [button(t(lang, "btn_pause" if enabled else "btn_resume"), p + "pause")],
-            [button(t(lang, "btn_subscription"), p + "sub")],
+            [button(t(lang, "btn_subscription"), p + "sub"), button(t(lang, "btn_referral"), p + "rf")],
             [button(t(lang, "btn_connect"), p + "con"), button(t(lang, "btn_language"), p + "ul")],
             [button(t(lang, "btn_refresh"), p + "m")],
         ]
         if len(await self.repo.tenants_of(await self.repo.owner_of(tenant_id))) > 1:
             rows.append([button(t(lang, "btn_my_channels"), "home")])
+        return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+    async def _analytics_screen(self, tenant_id: int, lang: str, period: str) -> Screen:
+        p = f"t{tenant_id}:"
+        period = period if period in ("7", "30", "0") else "30"
+        days, label = PERIODS[period]
+        span = days or max(
+            1,
+            (
+                local_now() - datetime.fromtimestamp((await self.repo.tenant(tenant_id)).created_at, local_now().tzinfo)
+            ).days
+            + 1,
+        )
+        chats = await self.repo.chats_of(tenant_id)
+        s = await self.repo.period(tenant_id, days)
+        lines = [f"<b>{t(lang, 'st_title')}</b>", t(lang, "period_label", label=t(lang, label))]
+        if "channel" in chats:
+            retention = await self.repo.retention(tenant_id, days)
+            join_hours = await self.repo.hourly("joins", tenant_id, days)
+            weekdays = await self.repo.weekdays(tenant_id, "join", days)
+            delivered = s["welcome_sent"] + s["welcome_failed"]
+            lines += [
+                "",
+                f"<b>{t(lang, 'st_channel')}</b>",
+                t(lang, "st_joins_avg", n=fmt(s["join"]), avg=f"{s['join'] / span:.1f}"),
+                t(lang, "st_conversion", share=percent(s["approved"], s["join"])),
+                t(lang, "st_welcome_rate", share=percent(s["welcome_sent"], delivered)),
+                t(lang, "st_growth", n=("+" if s["approved"] >= s["left"] else "") + fmt(s["approved"] - s["left"])),
+                t(
+                    lang,
+                    "st_retention",
+                    joined=fmt(retention["joined"]),
+                    stayed=percent(retention["joined"] - retention["left"], retention["joined"]),
+                ),
+                t(lang, "st_left_early", day=fmt(retention["left_1d"]), week=fmt(retention["left_7d"])),
+            ]
+            if any(join_hours):
+                peak = max(range(24), key=join_hours.__getitem__)
+                lines.append(t(lang, "st_join_peak", hours=f"{peak:02d}:00–{(peak + 1) % 24:02d}:00"))
+            if any(weekdays):
+                lines.append(t(lang, "st_best_weekday", day=t(lang, WEEKDAYS[max(range(7), key=weekdays.__getitem__)])))
+        if "group" in chats:
+            active = await self.repo.active_users(tenant_id, days)
+            newcomers, wrote = await self.repo.activation(tenant_id, days)
+            weekdays = await self.repo.weekdays(tenant_id, "grp_msg", days)
+            peak = await self.repo.peak_hour(tenant_id, days)
+            lines += [
+                "",
+                f"<b>{t(lang, 'st_chat')}</b>",
+                t(lang, "st_messages_avg", n=fmt(s["grp_msg"]), avg=f"{s['grp_msg'] / span:.0f}"),
+                t(lang, "st_per_member", n=f"{s['grp_msg'] / active:.1f}" if active else "0"),
+                t(lang, "st_activation", joined=fmt(newcomers), wrote=fmt(wrote), share=percent(wrote, newcomers)),
+                t(lang, "st_chat_churn", left=fmt(s["grp_left"]), joined=fmt(s["grp_join"])),
+            ]
+            if peak is not None:
+                lines.append(t(lang, "gr_peak", hours=f"{peak:02d}:00–{(peak + 1) % 24:02d}:00"))
+            if any(weekdays):
+                lines.append(t(lang, "st_best_weekday", day=t(lang, WEEKDAYS[max(range(7), key=weekdays.__getitem__)])))
+            checks = s["captcha_pass"] + s["captcha_kick"]
+            lines += [
+                "",
+                f"<b>{t(lang, 'st_protection')}</b>",
+                t(
+                    lang,
+                    "st_captcha",
+                    passed=fmt(s["captcha_pass"]),
+                    kicked=fmt(s["captcha_kick"]),
+                    share=percent(s["captcha_pass"], checks),
+                ),
+                t(lang, "st_raids", n=fmt(s["raid"])),
+            ]
+        lines += ["", t(lang, "st_posts", n=fmt(s["post_sent"]))]
+        periods = [
+            button(f"[{t(lang, PERIODS[code][1])}]" if code == period else t(lang, PERIODS[code][1]), f"{p}st:{code}")
+            for code in ("7", "30", "0")
+        ]
+        rows = [periods]
+        chart_row = []
+        if "channel" in chats:
+            chart_row.append(button(t(lang, "btn_chart_channel"), f"{p}chart:ch:{period}"))
+        if "group" in chats:
+            chart_row.append(button(t(lang, "btn_chart_chat"), f"{p}chart:gr:{period}"))
+        if chart_row:
+            rows.append(chart_row)
+        rows.append([button(t(lang, "btn_back"), p + "m")])
+        return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+    async def send_chart(self, bot: Bot, user_id: int, tenant_id: int, lang: str, kind: str, period: str) -> bool:
+        days = CHART_DAYS.get(period, 30)
+        chats = await self.repo.chats_of(tenant_id)
+        ref = chats.get("channel" if kind == "ch" else "group")
+        if ref is None:
+            return False
+        title = f"{ref.title} · {t(lang, 'chart_days', n=days)}"
+        if kind == "ch":
+            daily = await self.repo.daily(tenant_id, ("join", "approved", "left"), days)
+            if not any(daily["join"]) and not any(daily["left"]):
+                return False
+            labels = {
+                "requests": t(lang, "chart_requests"),
+                "join": t(lang, "chart_join"),
+                "left": t(lang, "chart_left"),
+                "growth": t(lang, "chart_growth"),
+                "hours": t(lang, "chart_join_hours"),
+            }
+            hours = await self.repo.hourly("joins", tenant_id, days)
+            image = await asyncio.to_thread(charts.channel_chart, title, labels, daily, hours)
+        else:
+            daily = await self.repo.daily(tenant_id, ("grp_msg",), days)
+            if not any(daily["grp_msg"]):
+                return False
+            labels = {
+                "messages": t(lang, "chart_messages"),
+                "active": t(lang, "chart_active"),
+                "hours": t(lang, "chart_message_hours"),
+            }
+            active = await self.repo.daily_active(tenant_id, days)
+            hours = await self.repo.hourly("messages", tenant_id, days)
+            image = await asyncio.to_thread(charts.chat_chart, title, labels, daily, active, hours)
+        await bot.send_photo(user_id, InputFile(image, filename="chart.png"), caption=title)
+        return True
+
+    async def _referral_screen(self, bot: Bot, tenant_id: int, lang: str) -> Screen:
+        p = f"t{tenant_id}:"
+        owner_id = await self.repo.owner_of(tenant_id)
+        invited, paid = await self.repo.referral_counts(owner_id)
+        link = f"https://t.me/{bot.username}?start=ref{owner_id}"
+        lines = [
+            f"<b>{t(lang, 'rf_title')}</b>",
+            "",
+            t(lang, "rf_how", bonus=REF_TRIAL_BONUS_DAYS, reward=REF_REWARD_DAYS),
+            "",
+            t(lang, "rf_link"),
+            f"<code>{link}</code>",
+            "",
+            t(lang, "rf_stats", invited=invited, paid=paid, days=paid * REF_REWARD_DAYS),
+        ]
+        rows = [
+            [InlineKeyboardButton(t(lang, "btn_rf_share"), url=f"https://t.me/share/url?url={link}")],
+            [button(t(lang, "btn_back"), p + "m")],
+        ]
         return "\n".join(lines), InlineKeyboardMarkup(rows)
 
     @staticmethod

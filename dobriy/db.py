@@ -150,6 +150,54 @@ captcha = Table(
     Column("deadline", Float, nullable=False),
 )
 
+posts = Table(
+    "posts",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("kind", String(16), nullable=False, server_default="post"),
+    Column("status", String(16), nullable=False, server_default="draft"),
+    Column("source_chat_id", BigInteger, nullable=False),
+    Column("source_message_id", BigInteger, nullable=False),
+    Column("button_text", Text),
+    Column("button_url", Text),
+    Column("targets", String(16), nullable=False, server_default="channel"),
+    Column("pin", Integer, nullable=False, server_default="0"),
+    Column("send_at", Float, index=True),
+    Column("sent_at", Float),
+    Column("error", Text),
+    Column("created_by", BigInteger, nullable=False),
+    Column("created_at", Float, nullable=False),
+)
+
+member_log = Table(
+    "member_log",
+    metadata,
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True),
+    Column("kind", String(8), primary_key=True),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("joined_at", Float, nullable=False, index=True),
+    Column("left_at", Float),
+)
+
+join_hours = Table(
+    "join_hours",
+    metadata,
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True),
+    Column("day", String(10), primary_key=True),
+    Column("hour", Integer, primary_key=True, autoincrement=False),
+    Column("count", Integer, nullable=False, default=0),
+)
+
+referrals = Table(
+    "referrals",
+    metadata,
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("referrer_id", BigInteger, nullable=False, index=True),
+    Column("created_at", Float, nullable=False),
+    Column("rewarded_at", Float),
+)
+
 
 def make_engine(url: str) -> AsyncEngine:
     return create_async_engine(url, pool_pre_ping=True)

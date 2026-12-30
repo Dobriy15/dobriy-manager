@@ -16,9 +16,13 @@ Telegram bot for streamers. One shared bot serves many streamers: it approves jo
   - flood: more than 5 messages in 10 seconds or the same text 3 times in a minute;
   - posting on behalf of another channel: message deleted, channel banned;
   - escalating mutes: 10 minutes, 1 hour, 24 hours.
+- **Posts and stream announcements**: any message sent to the bot (text, photo, video, video message, file) becomes a post with an optional link button. Publish it to the channel, the chat or both, now or on a schedule (in an hour, in 3 hours, tomorrow, or any date within 60 days), optionally pinned in the chat. A saved announcement template with a "Watch the stream" button goes out to channel and chat with one tap.
+- **Raid protection**: when 10 or more people join the chat within a minute, the bot closes the chat for 10 minutes, checks every newcomer with a captcha, tells the streamer and reopens the chat by itself; the streamer can reopen it earlier with one tap.
 - **Captcha for newcomers** (optional): a new chat member is muted until they tap "I am not a bot"; whoever does not tap within 2 minutes is removed. Pending checks survive restarts.
 - **Rules for newcomers** (optional): a short welcome line in the chat with a "Rules" button that opens the rules in a pop-up; the line deletes itself after 2 minutes.
 - **Statistics** for today, 7 days, 30 days and all time: channel growth, chat activity, busiest hour, most active members, moderation actions and top violators.
+- **Analytics**: conversion of join requests into subscribers, welcome delivery rate, retention of new subscribers (left within a day, within a week), the hour and weekday with the most join requests, messages per active member, how many chat newcomers wrote at least once, captcha success, raids stopped and posts published.
+- **Charts as pictures**: daily join requests and unsubscribes, cumulative subscriber growth, join requests by hour; for the chat, messages and active members by day and messages by hour.
 - **Weekly report**: every Monday morning the streamer gets the week's channel growth, chat activity, moderation and most active members, compared with the week before.
 - **Everything is editable from the bot**: welcome text, buttons, video message, rules, stop words, allowed links, every moderation toggle, approval delay, pause.
 - **Languages**: English, Russian, Ukrainian, Spanish, German, French and Italian, separately for the streamer's panel and for subscribers. The bot's description, short description and command menu are published to Telegram in every language on startup, so nothing has to be filled in by hand in BotFather.
@@ -32,6 +36,10 @@ Telegram bot for streamers. One shared bot serves many streamers: it approves jo
 - Without an active subscription the bot behaves as paused: join requests wait for manual review and the chat is not moderated. Settings and statistics are kept.
 - Reminders 3 days and 1 day before the end and when access ends, each sent once.
 - `/paysupport` and `/terms`, which Telegram requires from bots that accept payments.
+
+### Referral program
+
+Every streamer has a personal link in "Invite a streamer". A streamer who starts the bot through it gets 7 extra days of free trial; after their first payment the inviter gets 30 days of subscription. Each invited streamer is rewarded once.
 
 ### Owner panel
 
@@ -107,6 +115,10 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21, SQLAlch
 | `dobriy/owner.py` | Owner panel: clients, revenue, gifts, refunds, messages to all clients |
 | `dobriy/captcha.py` | Captcha for newcomers in the chat |
 | `dobriy/digest.py` | Weekly report to streamers |
+| `dobriy/posts.py` | Posts, scheduled posts and stream announcements |
+| `dobriy/antiraid.py` | Raid protection for the chat |
+| `dobriy/charts.py` | Statistics charts rendered as PNG |
+| `dobriy/ui.py` | Shared helpers for panel screens |
 | `dobriy/profile.py` | Publishes the bot description and command menu in every language |
 | `dobriy/repo.py` | Data access, cached per client |
 | `dobriy/tenants.py` | Connecting channels and chats to streamers, admin rights checks |

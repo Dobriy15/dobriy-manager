@@ -8,6 +8,7 @@ from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from dobriy.antiraid import raid_active, saved_permissions
 from dobriy.config import CAPTCHA_SECONDS
 from dobriy.i18n import t
 from dobriy.moderation import in_chat
@@ -43,7 +44,9 @@ class Captcha:
             return
         if member.from_user and member.from_user.id != user.id:
             return
-        if await self.repo.running(chat.tenant_id) and await self.repo.enabled(chat.tenant_id, "captcha"):
+        if not await self.repo.running(chat.tenant_id):
+            return
+        if await self.repo.enabled(chat.tenant_id, "captcha") or await raid_active(self.repo, chat.tenant_id):
             await self.challenge(context.bot, chat, user)
 
     async def challenge(self, bot: Bot, chat: ChatRef, user: User) -> None:
@@ -97,7 +100,12 @@ class Captcha:
             return
         self._cancel((chat.chat_id, int(user_id)))
         try:
-            permissions = (await context.bot.get_chat(chat.chat_id)).permissions or ChatPermissions.all_permissions()
+            permissions = None
+            if await raid_active(self.repo, chat.tenant_id):
+                permissions = await saved_permissions(self.repo, chat.tenant_id)
+            if permissions is None:
+                permissions = (await context.bot.get_chat(chat.chat_id)).permissions
+            permissions = permissions or ChatPermissions.all_permissions()
             await context.bot.restrict_chat_member(chat.chat_id, int(user_id), permissions)
         except TelegramError as e:
             logger.warning(f"Captcha release failed in {chat.chat_id} for {user_id}: {e}")

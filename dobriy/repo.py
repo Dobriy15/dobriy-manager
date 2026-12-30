@@ -1,15 +1,15 @@
 import json
 import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, distinct, func, insert, select, update
+from sqlalchemy import case, delete, distinct, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from dobriy import db
-from dobriy.config import DAY, DEFAULT_SETTINGS, OWNER_IDS, TRIAL_DAYS, local_now
+from dobriy.config import DAY, DEFAULT_SETTINGS, OWNER_IDS, REF_TRIAL_BONUS_DAYS, TRIAL_DAYS, local_now
 from dobriy.metrics import EVENTS
 
 STAT_KINDS = (
@@ -29,6 +29,9 @@ STAT_KINDS = (
     "mod_mute",
     "captcha_pass",
     "captcha_kick",
+    "welcome_sent",
+    "post_sent",
+    "raid",
 )
 
 
@@ -104,7 +107,8 @@ class Repo:
     async def create_tenant(self, owner_id: int, stopwords: list[str]) -> int:
         now = time.time()
         first = not await self.tenants_of(owner_id)
-        trial_until = now + TRIAL_DAYS * DAY if first else now
+        bonus = REF_TRIAL_BONUS_DAYS if first and await self.referral(owner_id) is not None else 0
+        trial_until = now + (TRIAL_DAYS + bonus) * DAY if first else now
         async with self.engine.begin() as conn:
             result = await conn.execute(
                 insert(db.tenants).values(owner_id=owner_id, created_at=now, trial_until=trial_until)
@@ -303,6 +307,145 @@ class Repo:
 
     async def top_users(self, tenant_id: int, days: int | None, limit: int = 5) -> list[tuple[str, int]]:
         return await self._top(db.activity, db.activity.c.messages, tenant_id, days, limit)
+
+    async def record_join(self, tenant_id: int) -> None:
+        now = local_now()
+        stmt = self._upsert(db.join_hours).values(
+            tenant_id=tenant_id, day=now.strftime("%Y-%m-%d"), hour=now.hour, count=1
+        )
+        await self._run(
+            stmt.on_conflict_do_update(
+                index_elements=["tenant_id", "day", "hour"], set_={"count": db.join_hours.c.count + 1}
+            )
+        )
+
+    async def hourly(self, table_name: str, tenant_id: int, days: int | None) -> list[int]:
+        table = db.join_hours if table_name == "joins" else db.hours
+        query = select(table.c.hour, func.sum(table.c.count)).where(*self._period(table, tenant_id, days))
+        result = [0] * 24
+        for hour, total in await self._all(query.group_by(table.c.hour)):
+            result[int(hour)] = int(total)
+        return result
+
+    async def daily(self, tenant_id: int, kinds: tuple[str, ...], days: int) -> dict[str, list[int]]:
+        first = local_now() - timedelta(days=days - 1)
+        keys = [(first + timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(days)]
+        query = select(db.stats.c.day, db.stats.c.kind, db.stats.c.count).where(
+            db.stats.c.tenant_id == tenant_id, db.stats.c.day >= keys[0], db.stats.c.kind.in_(kinds)
+        )
+        result = {kind: [0] * days for kind in kinds}
+        index = {key: number for number, key in enumerate(keys)}
+        for day, kind, count in await self._all(query):
+            if day in index:
+                result[kind][index[day]] += int(count)
+        result["_days"] = keys
+        return result
+
+    async def daily_active(self, tenant_id: int, days: int) -> list[int]:
+        first = local_now() - timedelta(days=days - 1)
+        keys = [(first + timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(days)]
+        query = select(db.activity.c.day, func.count()).where(
+            db.activity.c.tenant_id == tenant_id, db.activity.c.day >= keys[0]
+        )
+        counts = dict(await self._all(query.group_by(db.activity.c.day)))
+        return [int(counts.get(key, 0)) for key in keys]
+
+    async def weekdays(self, tenant_id: int, kind: str, days: int | None) -> list[int]:
+        query = select(db.stats.c.day, db.stats.c.count).where(
+            *self._period(db.stats, tenant_id, days), db.stats.c.kind == kind
+        )
+        result = [0] * 7
+        for day, count in await self._all(query):
+            result[datetime.strptime(day, "%Y-%m-%d").weekday()] += int(count)
+        return result
+
+    async def member_joined(self, tenant_id: int, kind: str, user_id: int) -> None:
+        values = {"joined_at": time.time(), "left_at": None}
+        stmt = self._upsert(db.member_log).values(tenant_id=tenant_id, kind=kind, user_id=user_id, **values)
+        await self._run(stmt.on_conflict_do_update(index_elements=["tenant_id", "kind", "user_id"], set_=values))
+
+    async def member_left(self, tenant_id: int, kind: str, user_id: int) -> None:
+        log = db.member_log
+        await self._run(
+            update(log)
+            .where(log.c.tenant_id == tenant_id, log.c.kind == kind, log.c.user_id == user_id, log.c.left_at.is_(None))
+            .values(left_at=time.time())
+        )
+
+    async def retention(self, tenant_id: int, days: int | None) -> dict[str, int]:
+        log = db.member_log
+        clauses = [log.c.tenant_id == tenant_id, log.c.kind == "channel"]
+        if days is not None:
+            clauses.append(log.c.joined_at >= time.time() - days * DAY)
+        lifetime = log.c.left_at - log.c.joined_at
+        row = await self._one(
+            select(
+                func.count(),
+                func.count(log.c.left_at),
+                func.sum(case((lifetime <= DAY, 1), else_=0)),
+                func.sum(case((lifetime <= 7 * DAY, 1), else_=0)),
+            ).where(*clauses)
+        )
+        joined, left, day1, week1 = (int(value or 0) for value in row)
+        return {"joined": joined, "left": left, "left_1d": day1, "left_7d": week1}
+
+    async def activation(self, tenant_id: int, days: int | None) -> tuple[int, int]:
+        log, act = db.member_log, db.activity
+        clauses = [log.c.tenant_id == tenant_id, log.c.kind == "group"]
+        if days is not None:
+            clauses.append(log.c.joined_at >= time.time() - days * DAY)
+        wrote = select(act.c.user_id).where(act.c.tenant_id == tenant_id, act.c.user_id == log.c.user_id).exists()
+        row = await self._one(select(func.count(), func.sum(case((wrote, 1), else_=0))).where(*clauses))
+        return int(row[0] or 0), int(row[1] or 0)
+
+    async def add_post(self, **values) -> int:
+        async with self.engine.begin() as conn:
+            result = await conn.execute(insert(db.posts).values(created_at=time.time(), **values))
+            return result.inserted_primary_key[0]
+
+    async def post(self, post_id: int):
+        return await self._one(select(db.posts).where(db.posts.c.id == post_id))
+
+    async def update_post(self, post_id: int, **values) -> None:
+        await self._run(update(db.posts).where(db.posts.c.id == post_id).values(**values))
+
+    async def delete_post(self, post_id: int) -> None:
+        await self._run(delete(db.posts).where(db.posts.c.id == post_id))
+
+    async def posts_of(self, tenant_id: int, statuses: tuple[str, ...], limit: int = 20) -> list:
+        posts = db.posts
+        order = posts.c.send_at.asc() if statuses == ("scheduled",) else posts.c.id.desc()
+        query = select(posts).where(posts.c.tenant_id == tenant_id, posts.c.status.in_(statuses))
+        return await self._all(query.order_by(order).limit(limit))
+
+    async def due_posts(self, now: float) -> list:
+        posts = db.posts
+        query = select(posts).where(posts.c.status == "scheduled", posts.c.send_at <= now)
+        return await self._all(query.order_by(posts.c.send_at))
+
+    async def add_referral(self, user_id: int, referrer_id: int) -> bool:
+        if user_id == referrer_id or await self.referral(user_id) is not None:
+            return False
+        await self._run(insert(db.referrals).values(user_id=user_id, referrer_id=referrer_id, created_at=time.time()))
+        return True
+
+    async def referral(self, user_id: int):
+        return await self._one(select(db.referrals).where(db.referrals.c.user_id == user_id))
+
+    async def mark_referral_rewarded(self, user_id: int) -> None:
+        await self._run(update(db.referrals).where(db.referrals.c.user_id == user_id).values(rewarded_at=time.time()))
+
+    async def referral_totals(self) -> tuple[int, int]:
+        refs = db.referrals
+        row = await self._one(select(func.count(), func.count(refs.c.rewarded_at)))
+        return int(row[0]), int(row[1])
+
+    async def referral_counts(self, referrer_id: int) -> tuple[int, int]:
+        refs = db.referrals
+        row = await self._one(
+            select(func.count(), func.count(refs.c.rewarded_at)).where(refs.c.referrer_id == referrer_id)
+        )
+        return int(row[0]), int(row[1])
 
     async def peak_hour(self, tenant_id: int, days: int | None) -> int | None:
         total = func.sum(db.hours.c.count).label("total")

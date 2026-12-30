@@ -75,10 +75,13 @@ class Moderator:
         if member.old_chat_member.status != member.new_chat_member.status:
             self.forget_admins(chat.chat_id)
         was_in, is_in = in_chat(member.old_chat_member), in_chat(member.new_chat_member)
+        user_id = member.new_chat_member.user.id
         if not was_in and is_in:
             await self.repo.incr(chat.tenant_id, "grp_join")
+            await self.repo.member_joined(chat.tenant_id, "group", user_id)
         elif was_in and not is_in:
             await self.repo.incr(chat.tenant_id, "grp_left")
+            await self.repo.member_left(chat.tenant_id, "group", user_id)
 
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.effective_message

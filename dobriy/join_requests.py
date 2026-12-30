@@ -42,6 +42,7 @@ class JoinRequests:
 
         tenant_id, user = chat.tenant_id, request.from_user
         await self.repo.incr(tenant_id, "join")
+        await self.repo.record_join(tenant_id)
         logger.info(f"JOIN REQUEST | tenant={tenant_id} | user_id={user.id} | @{user.username}")
         if not await self.repo.running(tenant_id):
             return
@@ -67,10 +68,12 @@ class JoinRequests:
         is_member = member.new_chat_member.status in ACTIVE_STATUSES
         key = (chat.chat_id, member.new_chat_member.user.id)
         if not was_member and is_member:
+            await self.repo.member_joined(chat.tenant_id, "channel", key[1])
             if key in self.tasks:
                 await self.cancel(key)
         elif was_member and not is_member:
             await self.repo.incr(chat.tenant_id, "left")
+            await self.repo.member_left(chat.tenant_id, "channel", key[1])
             await self.cancel(key)
 
     async def schedule(
@@ -174,6 +177,7 @@ class JoinRequests:
                 text=await welcome_text(self.repo, tenant_id),
                 reply_markup=await welcome_markup(self.repo, tenant_id),
             )
+            await self.repo.incr(tenant_id, "welcome_sent")
         except TelegramError as e:
             await self.repo.incr(tenant_id, "welcome_failed")
             logger.info(f"Welcome not delivered to {user_id}: {e}")

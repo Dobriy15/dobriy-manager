@@ -14,6 +14,7 @@ from dobriy.config import (
     DAY,
     OWNER_IDS,
     PLANS,
+    REF_REWARD_DAYS,
     REMIND_DAYS,
     REMIND_INTERVAL,
     SUBSCRIPTION_PERIOD,
@@ -132,6 +133,23 @@ class Billing:
         owner_id = await self.repo.owner_of(tenant_id)
         if owner_id and owner_id != user.id:
             await self._notify(context.bot, owner_id, tenant_id, key, title=title, date=date_text(until))
+        if owner_id:
+            await self.reward_referrer(context.bot, owner_id)
+
+    async def reward_referrer(self, bot: Bot, user_id: int) -> bool:
+        referral = await self.repo.referral(user_id)
+        if referral is None or referral.rewarded_at is not None:
+            return False
+        tenants = await self.repo.tenants_of(referral.referrer_id)
+        if not tenants:
+            return False
+        until = await self.gift(tenants[0], REF_REWARD_DAYS, referral.referrer_id, plan="referral")
+        await self.repo.mark_referral_rewarded(user_id)
+        EVENTS.labels("referral_reward").inc()
+        await self._notify(
+            bot, referral.referrer_id, tenants[0], "ref_rewarded", days=REF_REWARD_DAYS, date=date_text(until)
+        )
+        return True
 
     async def _extend_after_payment(self, bot: Bot, tenant_id: int, plan: str, user_id: int, payment) -> float:
         row = await self.repo.tenant(tenant_id)
@@ -165,11 +183,11 @@ class Billing:
         logger.info(f"AUTO-RENEW | tenant={tenant_id} | enabled={enabled}")
         return True
 
-    async def gift(self, tenant_id: int, days: int, by: int) -> float:
+    async def gift(self, tenant_id: int, days: int, by: int, plan: str = "gift") -> float:
         row = await self.repo.tenant(tenant_id)
         until = max(time.time(), row.paid_until, row.trial_until) + days * DAY
         await self.repo.add_payment(
-            tenant_id=tenant_id, user_id=by, charge_id=f"gift:{uuid.uuid4().hex}", plan="gift", stars=0, days=days
+            tenant_id=tenant_id, user_id=by, charge_id=f"{plan}:{uuid.uuid4().hex}", plan=plan, stars=0, days=days
         )
         await self.repo.update_tenant(tenant_id, paid_until=until, notice="")
         logger.info(f"GIFT | tenant={tenant_id} | days={days} | by={by} | until={date_text(until)}")

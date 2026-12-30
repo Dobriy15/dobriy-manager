@@ -20,6 +20,7 @@ from telegram.ext import (
 )
 
 from dobriy import db, metrics
+from dobriy.antiraid import AntiRaid
 from dobriy.billing import Billing
 from dobriy.captcha import CAPTCHA_PREFIX, Captcha
 from dobriy.config import DATABASE_URL, LOG_PATH, METRICS_PORT, TOKEN, WATCHDOG_FAILURES, WATCHDOG_INTERVAL
@@ -28,6 +29,7 @@ from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
 from dobriy.owner import OwnerPanel
 from dobriy.panel import Panel
+from dobriy.posts import Posts
 from dobriy.profile import publish_profile
 from dobriy.repo import Repo
 from dobriy.tenants import Tenants
@@ -101,7 +103,9 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     billing = Billing(repo, tenants)
     captcha = Captcha(repo)
     digest = Digest(repo, tenants)
-    panel = Panel(repo, tenants, moderator, billing)
+    posts = Posts(repo, tenants)
+    antiraid = AntiRaid(repo, tenants)
+    panel = Panel(repo, tenants, moderator, billing, posts, antiraid)
     owner = OwnerPanel(repo, tenants, billing)
     background: list[asyncio.Task] = []
 
@@ -116,6 +120,8 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
         background.append(asyncio.create_task(publish_profile(app.bot)))
         background.append(asyncio.create_task(billing.reminders_loop(app.bot)))
         background.append(asyncio.create_task(digest.loop(app.bot)))
+        background.append(asyncio.create_task(posts.loop(app.bot)))
+        background.append(asyncio.create_task(antiraid.loop(app.bot)))
         logger.info(f"Dobriy Manager started | restored {restored} pending approvals")
 
     async def on_shutdown(app: Application) -> None:
@@ -144,8 +150,12 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     app.add_handler(ChatMemberHandler(join_requests.handle_member_update, ChatMemberHandler.CHAT_MEMBER))
 
     async def private_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await owner.handle_text(update, context):
+        if not await owner.handle_text(update, context) and not await posts.handle_message(update, context):
             await panel.handle_text(update, context)
+
+    async def private_video_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await posts.handle_message(update, context):
+            await panel.handle_video_note(update, context)
 
     async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data.pop("owner_await", None)
@@ -164,11 +174,14 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     app.add_handler(CallbackQueryHandler(captcha.callback, pattern=f"^{CAPTCHA_PREFIX}"))
     app.add_handler(CallbackQueryHandler(panel.callback))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, private_text))
-    app.add_handler(MessageHandler(private & filters.VIDEO_NOTE, panel.handle_video_note))
+    app.add_handler(MessageHandler(private & filters.VIDEO_NOTE, private_video_note))
+    media = filters.PHOTO | filters.VIDEO | filters.ANIMATION | filters.Document.ALL | filters.AUDIO | filters.VOICE
+    app.add_handler(MessageHandler(private & media, posts.handle_message))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGES, moderator.handle_message))
     app.add_handler(ChatMemberHandler(moderator.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=1)
     app.add_handler(ChatMemberHandler(welcome.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=2)
-    app.add_handler(ChatMemberHandler(captcha.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=3)
+    app.add_handler(ChatMemberHandler(antiraid.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=3)
+    app.add_handler(ChatMemberHandler(captcha.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=4)
     app.add_error_handler(on_error)
     return app
 

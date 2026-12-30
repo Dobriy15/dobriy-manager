@@ -25,10 +25,11 @@ from telegram import (
     SuccessfulPayment,
     User,
 )
-from telegram.error import Forbidden
+from telegram.error import BadRequest, Forbidden
 
 from dobriy import db, migrate
 from dobriy import join_requests as jr_module
+from dobriy.antiraid import AntiRaid
 from dobriy.billing import Billing, parse_payload
 from dobriy.captcha import Captcha
 from dobriy.config import DAY, LANGUAGES, PLANS, TRIAL_DAYS
@@ -38,6 +39,7 @@ from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
 from dobriy.owner import OwnerPanel
 from dobriy.panel import Panel
+from dobriy.posts import Posts, parse_when
 from dobriy.profile import publish_profile
 from dobriy.repo import Repo
 from dobriy.tenants import Tenants
@@ -61,6 +63,7 @@ class FakeBot:
         self.admins = {G1: {A}, G2: {B}}
         self.forbidden = set()
         self.next_id = 5000
+        self.no_post = set()
 
     async def get_chat(self, chat_id):
         return NS(linked_chat_id=self.linked.get(chat_id), title=f"chat{chat_id}", permissions=None)
@@ -146,6 +149,25 @@ class FakeBot:
         self.calls.append(("refund", user_id, telegram_payment_charge_id))
         return True
 
+    async def copy_message(self, chat_id, from_chat_id, message_id, reply_markup=None):
+        if chat_id in self.no_post:
+            raise BadRequest("Not enough rights to send text messages to the chat")
+        self.next_id += 1
+        button = reply_markup.inline_keyboard[0][0].url if reply_markup else None
+        self.calls.append(("copy", chat_id, from_chat_id, message_id, button))
+        return NS(message_id=self.next_id)
+
+    async def pin_chat_message(self, chat_id, message_id, disable_notification=None):
+        self.calls.append(("pin", chat_id, message_id))
+
+    async def set_chat_permissions(self, chat_id, permissions, use_independent_chat_permissions=None):
+        self.calls.append(("perms", chat_id, permissions.can_send_messages))
+
+    async def send_photo(self, chat_id, photo, caption=None):
+        data = photo.input_file_content
+        assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 10000
+        self.calls.append(("photo", chat_id, caption))
+
 
 def count(bot, kind, *args):
     return sum(1 for c in bot.calls if c[0] == kind and c[1 : 1 + len(args)] == args)
@@ -201,20 +223,32 @@ class Chatter:
         self.screen = None
         self.answers = []
 
-    def ctx(self):
-        return NS(bot=self.bot, user_data=self.user_data, args=[])
+    def ctx(self, args=None):
+        return NS(bot=self.bot, user_data=self.user_data, args=args or [])
 
     def _update(self, text=None, video=None):
-        message = NS(text=text, video_note=NS(file_id=video) if video else None, reply_text=self._reply)
+        self.bot.next_id += 1
+        message = NS(
+            text=text,
+            video_note=NS(file_id=video) if video else None,
+            reply_text=self._reply,
+            chat_id=self.user_id,
+            message_id=self.bot.next_id,
+            successful_payment=None,
+        )
         return NS(effective_user=User(self.user_id, "S", False, language_code="ru"), message=message)
 
     async def _reply(self, text, parse_mode=None, reply_markup=None, **kw):
         self.replies.append(text)
         self.screen = (text, reply_markup)
 
-    async def start(self):
-        await self.panel.start(self._update("/start"), self.ctx())
+    async def start(self, args=None):
+        await self.panel.start(self._update("/start"), self.ctx(args))
         return self.screen
+
+    async def post(self, posts, text):
+        await posts.handle_message(self._update(text), self.ctx())
+        return self.replies[-1] if self.replies else None
 
     async def send(self, text):
         await self.panel.handle_text(self._update(text), self.ctx())
@@ -257,7 +291,9 @@ async def main(url: str) -> None:
     moderator = Moderator(repo)
     welcome = GroupWelcome(repo)
     billing = Billing(repo, tenants)
-    panel = Panel(repo, tenants, moderator, billing)
+    posts = Posts(repo, tenants)
+    antiraid = AntiRaid(repo, tenants)
+    panel = Panel(repo, tenants, moderator, billing, posts, antiraid)
     owner = OwnerPanel(repo, tenants, billing)
     a, b = Chatter(panel, bot, A), Chatter(panel, bot, B)
 
@@ -266,9 +302,9 @@ async def main(url: str) -> None:
     text, kb = await a.press("lang:ru")
     assert text.startswith(t("ru", "onboard_text")) and t("ru", "onboard_trial", days=TRIAL_DAYS) in text
     add = a.data_for(t("ru", "btn_add_channel"))
-    assert add == "https://t.me/DobriyManagerBot?startchannel&admin=invite_users"
+    assert add == "https://t.me/DobriyManagerBot?startchannel&admin=invite_users+post_messages+edit_messages"
     assert a.data_for(t("ru", "btn_add_group")).endswith(
-        "startgroup&admin=delete_messages+restrict_members+invite_users"
+        "startgroup&admin=delete_messages+restrict_members+invite_users+pin_messages"
     )
     print("OK onboarding: language first, then deep links that ask Telegram for the right admin rights")
 
@@ -493,7 +529,12 @@ async def main(url: str) -> None:
     await check_billing(repo, bot, ctx, panel, joins, billing, owner, ta, tb)
     await check_captcha(engine, repo, bot, ctx, ta)
     await check_digest(repo, bot, tenants, ta, tb)
+    await check_posts(repo, bot, panel, posts, ta)
+    await check_antiraid(repo, bot, ctx, panel, antiraid, ta)
+    await check_referrals(repo, bot, ctx, panel, billing, tenants, ta)
+    await check_analytics(repo, bot, panel, ta)
 
+    first_post = (await repo.posts_of(ta, ("sent", "draft", "scheduled", "failed")))[-1].id
     screens = [
         "sub",
         "pay:m1",
@@ -522,6 +563,19 @@ async def main(url: str) -> None:
         "ask:sw_add",
         "ask:ln_add",
         "ask:video_note",
+        "st:30",
+        "st:7",
+        "st:0",
+        "rf",
+        "po",
+        "an",
+        "pl",
+        f"pe:{first_post}",
+        f"pt:{first_post}",
+        "ask:post_new",
+        "ask:announce",
+        "ask:post_button",
+        "ask:post_date",
     ]
     for lang in LANGUAGES:
         for screen in screens:
@@ -769,6 +823,168 @@ async def check_digest(repo, bot, tenants, ta, tb):
     assert await digest.send_due(bot, datetime(2027, 1, 11, 11, 0, tzinfo=TIMEZONE)) == 1
     await repo.set_setting(ta, "digest", "1")
     print("OK weekly digest: Monday morning, once per week, only for active clients who keep it on")
+
+
+async def check_posts(repo, bot, panel, posts, ta):
+    from datetime import datetime
+
+    from dobriy.config import TIMEZONE
+
+    now = datetime(2027, 3, 10, 12, 0, tzinfo=TIMEZONE)
+    later = datetime.fromtimestamp(parse_when("31.03 18:00", now), TIMEZONE)
+    assert later.strftime("%d.%m.%Y %H:%M") == "31.03.2027 18:00"
+    december = datetime(2027, 12, 30, 12, 0, tzinfo=TIMEZONE)
+    new_year = datetime.fromtimestamp(parse_when("02.01 10:00", december), TIMEZONE)
+    assert new_year.strftime("%d.%m.%Y %H:%M") == "02.01.2028 10:00"
+    assert datetime.fromtimestamp(parse_when("18:00", now), TIMEZONE).strftime("%d.%m %H:%M") == "10.03 18:00"
+    assert datetime.fromtimestamp(parse_when("09:00", now), TIMEZONE).strftime("%d.%m %H:%M") == "11.03 09:00"
+    assert parse_when("31.02 10:00", now) is None and parse_when("hello", now) is None
+    assert parse_when("01.01.2027 10:00", now) is None and parse_when("10.06 10:00", now) is None
+
+    a = Chatter(panel, bot, A)
+    text, _ = await a.press(f"t{ta}:po")
+    assert t("ru", "po_title") in text
+    await a.press(f"t{ta}:ponew")
+    reply = await a.post(posts, "Big stream tonight")
+    post = (await repo.posts_of(ta, ("draft",)))[0]
+    assert post.targets == "both" and post.source_chat_id == A and t("ru", "po_editor_title", id=post.id) in reply
+    await a.press(f"t{ta}:pbtn:{post.id}")
+    await a.post(posts, "Watch | https://twitch.tv/dobriy")
+    await a.press(f"t{ta}:pprev:{post.id}")
+    assert ("copy", A, A, post.source_message_id, "https://twitch.tv/dobriy") in bot.calls
+    await a.press(f"t{ta}:pnow:{post.id}")
+    assert count(bot, "copy", C1) == 1 and count(bot, "copy", G1) == 1 and not count(bot, "pin", G1)
+    assert (await repo.post(post.id)).status == "sent"
+
+    await a.press(f"t{ta}:ponew")
+    await a.post(posts, "Schedule me")
+    second = (await repo.posts_of(ta, ("draft",)))[0]
+    await a.press(f"t{ta}:ptg:{second.id}:group")
+    await a.press(f"t{ta}:ppin:{second.id}")
+    await a.press(f"t{ta}:pat:{second.id}:1h")
+    second = await repo.post(second.id)
+    assert second.status == "scheduled" and abs(second.send_at - time.time() - 3600) < 5
+    await repo.update_post(second.id, send_at=time.time() - 1)
+    before = len(bot.sent)
+    assert await posts.publish_due(bot) == 1
+    assert count(bot, "copy", G1) == 2 and count(bot, "copy", C1) == 1 and count(bot, "pin", G1) == 1
+    assert any(m.chat_id == A for m in bot.sent[before:])
+
+    await a.press(f"t{ta}:ponew")
+    await a.post(posts, "Custom time")
+    third = (await repo.posts_of(ta, ("draft",)))[0]
+    await a.press(f"t{ta}:pdate:{third.id}")
+    assert await a.post(posts, "someday") == t("ru", "po_bad_date")
+    await a.post(posts, "23:59")
+    assert (await repo.post(third.id)).status == "scheduled"
+    await a.press(f"t{ta}:pcan:{third.id}")
+    assert (await repo.post(third.id)).status == "draft"
+
+    bot.no_post = {C1}
+    await a.press(f"t{ta}:pnow:{third.id}")
+    assert (await repo.post(third.id)).status == "sent" and "Publishing" not in a.answers[-1]
+    assert t("ru", "po_need_rights") in a.answers[-1]
+    bot.no_post = {C1, G1}
+    await a.press(f"t{ta}:ponew")
+    await a.post(posts, "Nowhere")
+    fourth = (await repo.posts_of(ta, ("draft",)))[0]
+    await a.press(f"t{ta}:pnow:{fourth.id}")
+    assert (await repo.post(fourth.id)).status == "failed"
+    bot.no_post = set()
+    await a.press(f"t{ta}:pdel:{fourth.id}")
+    assert await repo.post(fourth.id) is None
+    print("OK posts: from any message, preview, publish now, schedule by preset or date, pin, rights errors")
+
+    text, _ = await a.press(f"t{ta}:an")
+    assert t("ru", "an_empty") in text
+    await a.press(f"t{ta}:anset")
+    await a.post(posts, "Live now!")
+    template_id = int(await repo.setting(ta, "announce_post"))
+    await a.press(f"t{ta}:pbtn:{template_id}")
+    await a.post(posts, "Watch | https://kick.com/dobriy")
+    copies = count(bot, "copy", G1)
+    await a.press(f"t{ta}:anpub")
+    assert count(bot, "copy", G1) == copies + 1 and count(bot, "pin", G1) == 2
+    assert ("copy", C1, A, (await repo.post(template_id)).source_message_id, "https://kick.com/dobriy") in bot.calls
+    await a.press(f"t{ta}:anset")
+    await a.post(posts, "New template")
+    new_template = int(await repo.setting(ta, "announce_post"))
+    assert new_template != template_id and await repo.post(template_id) is None
+    assert (await repo.post(new_template)).button_url == "https://kick.com/dobriy"
+    text, _ = await a.press(f"t{ta}:ansch")
+    assert t("ru", "po_time_title", id=new_template + 1, tz=str(TIMEZONE)).split("\n")[0] in text
+    b = Chatter(panel, bot, B)
+    await b.press(f"t{ta}:pnow:{post.id}")
+    assert b.answers[-1] == t("en", "no_access")
+    print("OK stream announcement: template with a stream button, one-tap publish to channel and chat, pinned")
+
+
+async def check_antiraid(repo, bot, ctx, panel, antiraid, ta):
+    from dobriy.config import RAID_JOINS
+
+    captcha = Captcha(repo)
+    await repo.set_setting(ta, "captcha", "0")
+    for number in range(RAID_JOINS - 1):
+        await antiraid.handle_member_update(joined(G1, 8300 + number), ctx)
+    assert not count(bot, "perms", G1)
+    before = len(bot.sent)
+    await antiraid.handle_member_update(joined(G1, 8399), ctx)
+    assert ("perms", G1, False) in bot.calls and float(await repo.setting(ta, "raid_until")) > time.time()
+    notices = bot.sent[before:]
+    assert any(m.chat_id == A and m.markup for m in notices) and any(m.chat_id == G1 for m in notices)
+    text, _ = await panel.render(bot, ta, "ru", "m")
+    assert t("ru", "raid_active") in text
+    await captcha.handle_member_update(joined(G1, 8401), ctx)
+    assert ("restrict", G1, 8401, False) in bot.calls
+    challenge = [m for m in bot.sent if m.chat_id == G1 and m.markup and "cap:" in str(m.markup.to_dict())][-1]
+    await captcha_press(captcha, bot, 8401, challenge.markup.inline_keyboard[0][0].callback_data)
+    assert ("restrict", G1, 8401, True) in bot.calls
+    await Chatter(panel, bot, A).press(f"t{ta}:raidoff")
+    assert ("perms", G1, True) in bot.calls and float(await repo.setting(ta, "raid_until")) == 0
+    for number in range(RAID_JOINS):
+        await antiraid.handle_member_update(joined(G1, 8500 + number), ctx)
+    await repo.set_setting(ta, "raid_until", str(time.time() - 1))
+    assert await antiraid.unlock_due(bot) == 1 and count(bot, "perms", G1) == 4
+    assert (await repo.period(ta, 1))["raid"] == 2
+    await captcha.stop()
+    print("OK raid protection: mass joins close the chat, captcha for everyone, reopens by button or by time")
+
+
+async def check_referrals(repo, bot, ctx, panel, billing, tenants, ta):
+    from dobriy.config import REF_REWARD_DAYS, REF_TRIAL_BONUS_DAYS
+
+    newbie = Chatter(panel, bot, 4242)
+    await newbie.start([f"ref{A}"])
+    await Chatter(panel, bot, 4243).start([f"ref{A}"])
+    await Chatter(panel, bot, A).start([f"ref{A}"])
+    assert (await repo.referral(4242)).referrer_id == A and await repo.referral(A) is None
+    assert not await repo.add_referral(4242, B)
+    tenant = await repo.create_tenant(4242, [])
+    assert (await repo.access(tenant)).days_left == TRIAL_DAYS + REF_TRIAL_BONUS_DAYS
+    before = (await repo.tenant(ta)).paid_until
+    update, _ = paid(4242, tenant, "m6", "ref-pay-1")
+    await billing.successful_payment(update, ctx)
+    assert abs((await repo.tenant(ta)).paid_until - before - REF_REWARD_DAYS * DAY) < 5
+    update, _ = paid(4242, tenant, "m6", "ref-pay-2")
+    await billing.successful_payment(update, ctx)
+    assert abs((await repo.tenant(ta)).paid_until - before - REF_REWARD_DAYS * DAY) < 5
+    assert await repo.referral_counts(A) == (2, 1)
+    text, _ = await panel.render(bot, ta, "ru", "rf")
+    assert f"start=ref{A}" in text and t("ru", "rf_stats", invited=2, paid=1, days=REF_REWARD_DAYS) in text
+    print("OK referrals: longer trial for the invited streamer, 30 days for the inviter after the first payment, once")
+
+
+async def check_analytics(repo, bot, panel, ta):
+    a = Chatter(panel, bot, A)
+    text, _ = await a.press(f"t{ta}:st:30")
+    assert t("ru", "st_channel") in text and t("ru", "st_chat") in text
+    await a.press(f"t{ta}:chart:ch:30")
+    await a.press(f"t{ta}:chart:gr:7")
+    assert count(bot, "photo", A) == 2
+    retention = await repo.retention(ta, None)
+    assert retention["joined"] >= retention["left"] >= retention["left_1d"]
+    assert len((await repo.daily(ta, ("join",), 30))["join"]) == 30 and len(await repo.hourly("joins", ta, 30)) == 24
+    print("OK analytics: conversion, retention, activation, best hours and days, charts sent as pictures")
 
 
 def check_locales() -> None:

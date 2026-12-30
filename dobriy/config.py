@@ -45,6 +45,13 @@ STRIKE_SECONDS = 86400
 ADMIN_CACHE_SECONDS = 600
 
 CAPTCHA_SECONDS = 120
+RAID_JOINS = 10
+RAID_WINDOW = 60
+RAID_LOCK_SECONDS = 600
+REF_TRIAL_BONUS_DAYS = 7
+REF_REWARD_DAYS = 30
+POST_CHECK_SECONDS = 20
+POST_BUTTON_MAX = 64
 DIGEST_WEEKDAY = 0
 DIGEST_HOUR = 10
 
@@ -83,6 +90,10 @@ DEFAULT_SETTINGS = {
     "captcha": "0",
     "digest": "1",
     "digest_week": "",
+    "antiraid": "1",
+    "raid_until": "0",
+    "raid_permissions": "",
+    "announce_post": "",
 }
 
 DAY = 86400
@@ -97,8 +108,8 @@ REMIND_DAYS = (3, 1)
 REMIND_INTERVAL = 3600
 STAR_USD = 0.013
 
-CHANNEL_RIGHTS = "invite_users"
-GROUP_RIGHTS = "delete_messages+restrict_members+invite_users"
+CHANNEL_RIGHTS = "invite_users+post_messages+edit_messages"
+GROUP_RIGHTS = "delete_messages+restrict_members+invite_users+pin_messages"
 
 
 def local_now() -> datetime:
