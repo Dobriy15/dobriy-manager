@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import os
+import time
 from logging.handlers import RotatingFileHandler
 
 from telegram import Bot, Update
-from telegram.error import BadRequest, NetworkError, TelegramError
+from telegram.error import BadRequest, Conflict, NetworkError, TelegramError
 from telegram.ext import (
     AIORateLimiter,
     Application,
@@ -89,7 +90,22 @@ async def watchdog(bot: Bot) -> None:
                 os._exit(1)
 
 
+CONFLICT_LOG_SECONDS = 300
+last_conflict_log = float("-inf")
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    global last_conflict_log
+    if isinstance(context.error, Conflict):
+        metrics.TELEGRAM_ERRORS.labels("conflict").inc()
+        now = time.monotonic()
+        if now - last_conflict_log >= CONFLICT_LOG_SECONDS:
+            last_conflict_log = now
+            logger.warning(
+                "Another copy of the bot is running with the same BOT_TOKEN. "
+                "Stop the other copy: only one can receive updates at a time"
+            )
+        return
     if isinstance(context.error, NetworkError) and not isinstance(context.error, BadRequest):
         metrics.TELEGRAM_ERRORS.labels("network").inc()
         logger.warning(f"Network error: {context.error}")
