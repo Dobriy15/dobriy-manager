@@ -2,13 +2,22 @@
 
 Bot: [@DobriyManagerBot](https://t.me/DobriyManagerBot)
 
-Telegram bot for streamers. One shared bot serves many streamers: it approves join requests to their channels, greets new subscribers with the streamer's own message and links, moderates the channel's chat and shows how the channel grows. Every streamer sets it up and manages it from the bot, in their own language.
+Telegram bot for any channel owner: bloggers and creators, businesses and shops, news and media, communities and streamers. One shared bot serves many channels: it approves join requests, greets new subscribers with the owner's own message and links, moderates the channel's chat, publishes posts, tracks which ads bring subscribers, sells access to a private channel for Telegram Stars and shows how the channel grows. Every owner sets it up and manages it from the bot, in their own language.
 
 ## Features
 
-### For streamers
+### For channel owners
 
 - **Self-service setup**: send `/start`, pick a language, add the bot to your channel and chat with one tap each. Telegram asks for the right admin rights; the bot checks them and tells you what is missing.
+- **Channel type**: on the first start the owner picks what the channel is (streams, blog, business, media, community, other). The menu follows it: stream tools are shown to streamers only. It can be changed in the settings.
+- **Sources and ads**: a separate invite link for every ad or placement. For each link the bot shows join requests, joins, leaves, how many people stayed, the ad cost and the cost per subscriber and per remaining subscriber. Links can be revoked.
+- **Paid access**: the owner picks a private channel and creates Telegram Stars subscription links with a monthly price. Telegram charges subscribers every 30 days and removes those who stop paying; the bot counts paying subscribers and new subscriptions with their income.
+- **Auto-funnel**: up to 7 messages (any text, photo, video, video message or file with an optional link button) sent to people who subscribed to the channel's bot, right away or after 1 hour to 14 days. Subscribers come from a button in the welcome message or a link in a post; `/stop` unsubscribes.
+- **Broadcasts**: a message to everyone subscribed to the channel's bot, or only to those who subscribed in the last 7 or 30 days, or who came from a specific ad link. Preview, send now or on schedule, progress and delivery count; users who blocked the bot are marked and skipped.
+- **Suggested posts**: subscribers send news, photos and ideas through a link or a button the bot posts in the channel. Each suggestion comes to the owner and the team with Publish, Decline and Block buttons; the author is told about the decision. Up to 5 suggestions a day per person.
+- **RSS auto-posting**: up to 5 RSS or Atom feeds; new items are posted to the channel with the title, the beginning of the text and a Read button, checked every 10 minutes. Only public hosts are fetched.
+- **Team**: one-time invite links for editors (posts, broadcasts, funnel, giveaways, sources, suggested posts) and moderators (chat moderation and suggested posts). Subscription, payments, paid access, connection and the team stay with the owner.
+- **Repeating and self-deleting posts**: any scheduled post can repeat every day or every week and delete itself 1 hour to 2 days after publishing.
 - **Join requests**: welcome message in DM (your text, up to 3 link buttons, a video message), automatic approval after a delay you choose (instant to 10 minutes). The approval queue survives restarts.
 - **Chat moderation** (regular members only, admins are never touched):
   - links, hidden links, `t.me` links, links in captions and buttons, reposts from other channels;
@@ -17,40 +26,40 @@ Telegram bot for streamers. One shared bot serves many streamers: it approves jo
   - posting on behalf of another channel: message deleted, channel banned;
   - escalating mutes: 10 minutes, 1 hour, 24 hours.
 - **Posts and stream announcements**: any message sent to the bot (text, photo, video, video message, file) becomes a post with an optional link button. Publish it to the channel, the chat or both, now or on a schedule (in an hour, in 3 hours, tomorrow, or any date within 60 days), optionally pinned in the chat. A saved announcement template with a "Watch the stream" button goes out to channel and chat with one tap.
-- **Stream announcements on autopilot**: link Twitch, YouTube and Kick by channel link or name. When a stream starts, the bot posts an announcement with the stream preview to the channel and the chat, pins it in the chat, and after the stream replaces it with "The stream is over" and a link to the recording. The announcement text can be customised with `{title}`, `{game}` and `{platforms}`.
+- **Stream announcements on autopilot** (channel type "Streams"): link Twitch, YouTube and Kick by channel link or name. When a stream starts, the bot posts an announcement with the stream preview to the channel and the chat, pins it in the chat, and after the stream replaces it with "The stream is over" and a link to the recording. The announcement text can be customised with `{title}`, `{game}` and `{platforms}`.
 - **Multistream**: one announcement for every platform that is live, with a "Watch on ..." button for each; a platform that goes live later is added to the same post. Extra links (VK Video, TikTok and others) can be added as buttons.
 - **Stream schedule**: streams by weekday and time, entered as lines like `Mon 20:00 Ranked games` or imported from the Twitch schedule. On a stream day the bot posts "Stream today" to the channel and reminds subscribers 15 minutes before the start; the week's schedule can be posted with one tap.
 - **Videos and clips**: new YouTube uploads are posted to the channel with a "Watch" button; every Monday the channel gets the five most watched Twitch clips of the week.
 - **Stream statistics**: every stream with its date, platforms, duration, peak viewers and the join requests it brought (during the stream and 2 hours after), plus totals and the average per stream.
 - **Chat for subscribers**: a private chat or channel only for paying Twitch subscribers. A viewer opens the streamer's link, signs in with Twitch inside Telegram, the bot checks the subscription and gives a one-time invite. Anyone who joins without it is removed, and the bot rechecks subscriptions every 6 hours and removes those that ended.
-- **Giveaways**: a giveaway post in the channel with a "Join" button and a live counter. Prize, number of winners (1, 3 or 5), duration (1 hour to 7 days) and conditions: subscribed to the channel, wrote in the chat during the last 30 days. Winners are drawn with a cryptographic random generator, conditions are checked again at the draw, results go to the channel and to the streamer.
-- **Raid protection**: when 10 or more people join the chat within a minute, the bot closes the chat for 10 minutes, checks every newcomer with a captcha, tells the streamer and reopens the chat by itself; the streamer can reopen it earlier with one tap.
+- **Giveaways**: a giveaway post in the channel with a "Join" button and a live counter. Prize, number of winners (1, 3 or 5), duration (1 hour to 7 days) and conditions: subscribed to the channel, wrote in the chat during the last 30 days. Winners are drawn with a cryptographic random generator, conditions are checked again at the draw, results go to the channel and to the owner.
+- **Raid protection**: when 10 or more people join the chat within a minute, the bot closes the chat for 10 minutes, checks every newcomer with a captcha, tells the owner and reopens the chat by itself; the owner can reopen it earlier with one tap.
 - **Captcha for newcomers** (optional): a new chat member is muted until they tap "I am not a bot"; whoever does not tap within 2 minutes is removed. Pending checks survive restarts.
 - **Rules for newcomers** (optional): a short welcome line in the chat with a "Rules" button that opens the rules in a pop-up; the line deletes itself after 2 minutes.
 - **Statistics** for today, 7 days, 30 days and all time: channel growth, chat activity, busiest hour, most active members, moderation actions and top violators.
 - **Analytics**: conversion of join requests into subscribers, welcome delivery rate, retention of new subscribers (left within a day, within a week), the hour and weekday with the most join requests, messages per active member, how many chat newcomers wrote at least once, captcha success, raids stopped and posts published.
 - **Charts as pictures**: daily join requests and unsubscribes, cumulative subscriber growth, join requests by hour; for the chat, messages and active members by day and messages by hour.
-- **Weekly report**: every Monday morning the streamer gets the week's channel growth, chat activity, moderation and most active members, compared with the week before.
+- **Weekly report**: every Monday morning the owner gets the week's channel growth, chat activity, moderation and most active members, compared with the week before.
 - **Everything is editable from the bot**: welcome text, buttons, video message, rules, stop words, allowed links, every moderation toggle, approval delay, pause.
-- **Languages**: English, Russian, Ukrainian, Spanish, German, French and Italian, separately for the streamer's panel and for subscribers. The bot's description, short description and command menu are published to Telegram in every language on startup, so nothing has to be filled in by hand in BotFather.
+- **Languages**: English, Russian, Ukrainian, Spanish, German, French and Italian, separately for the owner's panel and for subscribers. The bot's description, short description and command menu are published to Telegram in every language on startup, so nothing has to be filled in by hand in BotFather.
 
 ### Subscription
 
 - Paid in Telegram Stars, the only currency Telegram allows for digital services in bots.
-- Free trial: 7 days for a streamer's first channel.
+- Free trial: 7 days for an owner's first channel.
 - Plans: 1 month for 1 580 Stars as a Telegram Stars subscription that renews every 30 days; 6 months for 8 050 Stars and 12 months for 14 200 Stars as one payment. One subscription covers one channel and its chat.
-- The streamer turns auto-renewal off and on from the bot. Buying a long plan turns an active auto-renewal off automatically; paid days add up.
+- The owner turns auto-renewal off and on from the bot. Buying a long plan turns an active auto-renewal off automatically; paid days add up.
 - Without an active subscription the bot behaves as paused: join requests wait for manual review and the chat is not moderated. Settings and statistics are kept.
 - Reminders 3 days and 1 day before the end and when access ends, each sent once.
 - `/paysupport` and `/terms`, which Telegram requires from bots that accept payments.
 
 ### Referral program
 
-Every streamer has a personal link in "Invite a streamer". A streamer who starts the bot through it gets 7 extra days of free trial; after their first payment the inviter gets 30 days of subscription. Each invited streamer is rewarded once.
+Every owner has a personal link in "Invite a friend". A channel owner who starts the bot through it gets 7 extra days of free trial; after their first payment the inviter gets 30 days of subscription. Each invited owner is rewarded once.
 
 ### Owner panel
 
-`/admin`, only for `OWNER_IDS`: number of clients by status (trial, paid, auto-renewal, ended), revenue in Stars for today, 30 days and all time with an estimate in USD, a paged client list with a card per client, gift days (+7, +30), a payment list with Stars refunds that also remove the refunded days, and a message to all streamers with a preview and confirmation. Owners can open any client's panel.
+`/admin`, only for `OWNER_IDS`: number of clients by status (trial, paid, auto-renewal, ended), revenue in Stars for today, 30 days and all time with an estimate in USD, a paged client list with a card per client, gift days (+7, +30), a payment list with Stars refunds that also remove the refunded days, and a message to all clients with a preview and confirmation. Owners can open any client's panel.
 
 ### Reliability
 
@@ -99,7 +108,7 @@ flowchart LR
 
 ### Dashboards
 
-- **Dobriy Manager: Business** (home dashboard): clients, active clients, revenue in Stars and USD, paying and trial clients, auto-renewals, join requests, net subscriber growth, chat activity, messages by hour, moderation, and a table of all clients. A "Client" selector switches between the whole platform and a single streamer.
+- **Dobriy Manager: Business** (home dashboard): clients, active clients, revenue in Stars and USD, paying and trial clients, auto-renewals, join requests, net subscriber growth, chat activity, messages by hour, moderation, and a table of all clients. A "Client" selector switches between the whole platform and a single client.
 - **Dobriy Manager: Operations**: bot health, Telegram updates by type, bot events, errors, watchdog failures, pending approvals, CPU, memory, disk and PostgreSQL.
 
 Dashboards are generated by `infra/grafana/build_dashboards.py`; CI fails if the JSON in the repository is out of date. Alert rules live in `infra/prometheus/alerts.yml`: bot down, no updates, Telegram API unreachable, approval failures, PostgreSQL down, disk and memory almost full.
@@ -121,8 +130,14 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21, SQLAlch
 | `dobriy/billing.py` | Telegram Stars payments, subscriptions, refunds, reminders, `/paysupport`, `/terms` |
 | `dobriy/owner.py` | Owner panel: clients, revenue, gifts, refunds, messages to all clients |
 | `dobriy/captcha.py` | Captcha for newcomers in the chat |
-| `dobriy/digest.py` | Weekly report to streamers |
+| `dobriy/digest.py` | Weekly report to channel owners |
 | `dobriy/posts.py` | Posts, scheduled posts and stream announcements |
+| `dobriy/links.py` | Tracked invite links for ads and sources |
+| `dobriy/paid.py` | Paid access to a private channel with Telegram Stars subscription links |
+| `dobriy/audience.py` | Bot subscribers, auto-funnel and broadcasts |
+| `dobriy/suggest.py` | Suggested posts from subscribers |
+| `dobriy/rss.py` | RSS and Atom auto-posting |
+| `dobriy/team.py` | Editors and moderators of a channel |
 | `dobriy/platforms.py` | Twitch, Kick and YouTube API clients, token encryption |
 | `dobriy/streams.py` | Live detection, announcements, schedule, YouTube uploads, clips, stream statistics |
 | `dobriy/vip.py` | Private chat for Twitch subscribers |
@@ -132,7 +147,7 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21, SQLAlch
 | `dobriy/ui.py` | Shared helpers for panel screens |
 | `dobriy/profile.py` | Publishes the bot description and command menu in every language |
 | `dobriy/repo.py` | Data access, cached per client |
-| `dobriy/tenants.py` | Connecting channels and chats to streamers, admin rights checks |
+| `dobriy/tenants.py` | Connecting channels and chats to owners, roles, admin rights checks |
 | `dobriy/join_requests.py` | Join requests, welcome message, delayed approval |
 | `dobriy/moderation.py` | Chat moderation |
 | `dobriy/welcome.py` | Rules for newcomers in the chat |

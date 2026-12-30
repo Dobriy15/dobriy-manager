@@ -66,6 +66,28 @@ VIP_CHECK_SECONDS = 6 * 3600
 VIP_INVITE_SECONDS = 3600
 STREAM_LINKS_MAX = 4
 POST_BUTTON_MAX = 64
+CHANNEL_TYPES = ("streamer", "blogger", "business", "media", "community", "other")
+LINKS_MAX = 50
+LINK_NAME_MAX = 32
+PAID_PRICE_MAX = 10000
+PAID_PERIOD = 30 * 86400
+FUNNEL_DELAYS = (0, 3600, 86400, 2 * 86400, 3 * 86400, 7 * 86400, 14 * 86400)
+FUNNEL_STEPS_MAX = 7
+FUNNEL_CHECK_SECONDS = 60
+FUNNEL_BATCH = 100
+BROADCAST_CHECK_SECONDS = 10
+BROADCAST_BATCH = 100
+SUGGEST_DAILY = 5
+FEEDS_MAX = 5
+FEED_CHECK_SECONDS = 600
+FEED_ITEMS_PER_CHECK = 3
+FEED_SEEN_MAX = 200
+FEED_FAILURES_MAX = 30
+FEED_BYTES_MAX = 2_000_000
+TEAM_MAX = 10
+TEAM_INVITE_SECONDS = 86400
+REPEAT_CHOICES = ("", "1d", "7d")
+DELETE_AFTER_CHOICES = (0, 3600, 6 * 3600, 86400, 2 * 86400)
 DIGEST_WEEKDAY = 0
 DIGEST_HOUR = 10
 
@@ -118,6 +140,11 @@ DEFAULT_SETTINGS = {
     "clips_week": "",
     "live_text": "",
     "gw_duration": "1d",
+    "channel_type": "",
+    "lead_button": "0",
+    "suggest": "0",
+    "suggest_notify": "1",
+    "team_invites": "[]",
 }
 
 DAY = 86400
@@ -132,7 +159,7 @@ REMIND_DAYS = (3, 1)
 REMIND_INTERVAL = 3600
 STAR_USD = 0.013
 
-CHANNEL_RIGHTS = "invite_users+post_messages+edit_messages"
+CHANNEL_RIGHTS = "invite_users+post_messages+edit_messages+delete_messages"
 GROUP_RIGHTS = "delete_messages+restrict_members+invite_users+pin_messages"
 
 

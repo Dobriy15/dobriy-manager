@@ -9,6 +9,7 @@ from telegram.ext import ContextTypes
 
 from dobriy.config import APPROVE_ATTEMPTS, APPROVE_RETRY_SECONDS
 from dobriy.i18n import t
+from dobriy.links import link_id_of
 from dobriy.repo import Repo
 
 logger = logging.getLogger("dobriy")
@@ -17,11 +18,18 @@ ACTIVE_STATUSES = {ChatMember.MEMBER, ChatMember.ADMINISTRATOR, ChatMember.OWNER
 Key = tuple[int, int]
 
 
-async def welcome_markup(repo: Repo, tenant_id: int) -> InlineKeyboardMarkup | None:
-    buttons = await repo.json_setting(tenant_id, "buttons")
-    if not buttons:
-        return None
-    return InlineKeyboardMarkup([[InlineKeyboardButton(b["text"], url=b["url"])] for b in buttons])
+def subscribe_url(bot: Bot, tenant_id: int, link_id: int | None = None) -> str:
+    return f"https://t.me/{bot.username}?start=s{tenant_id}" + (f"_{link_id}" if link_id else "")
+
+
+async def welcome_markup(
+    repo: Repo, tenant_id: int, bot: Bot | None = None, link_id: int | None = None
+) -> InlineKeyboardMarkup | None:
+    rows = [[InlineKeyboardButton(b["text"], url=b["url"])] for b in await repo.json_setting(tenant_id, "buttons")]
+    if bot is not None and await repo.enabled(tenant_id, "lead_button"):
+        lang = await repo.setting(tenant_id, "lang")
+        rows.append([InlineKeyboardButton(t(lang, "btn_lead"), url=subscribe_url(bot, tenant_id, link_id))])
+    return InlineKeyboardMarkup(rows) if rows else None
 
 
 async def welcome_text(repo: Repo, tenant_id: int) -> str:
@@ -43,6 +51,9 @@ class JoinRequests:
         tenant_id, user = chat.tenant_id, request.from_user
         await self.repo.incr(tenant_id, "join")
         await self.repo.record_join(tenant_id)
+        link_id = await link_id_of(self.repo, tenant_id, getattr(request, "invite_link", None))
+        if link_id is not None:
+            await self.repo.link_requested(link_id, tenant_id, user.id)
         logger.info(f"JOIN REQUEST | tenant={tenant_id} | user_id={user.id} | @{user.username}")
         if not await self.repo.running(tenant_id):
             return
@@ -56,7 +67,7 @@ class JoinRequests:
             delay = int(await self.repo.setting(tenant_id, "approve_delay"))
             await self.schedule(context.bot, key, tenant_id, user.username, time.time() + delay)
         if await self.repo.enabled(tenant_id, "welcome"):
-            await self._send_welcome(context.bot, tenant_id, user.id)
+            await self._send_welcome(context.bot, tenant_id, user.id, link_id)
 
     async def handle_member_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         member = update.chat_member
@@ -69,11 +80,14 @@ class JoinRequests:
         key = (chat.chat_id, member.new_chat_member.user.id)
         if not was_member and is_member:
             await self.repo.member_joined(chat.tenant_id, "channel", key[1])
+            link_id = await link_id_of(self.repo, chat.tenant_id, getattr(member, "invite_link", None))
+            await self.repo.link_joined(chat.tenant_id, key[1], link_id)
             if key in self.tasks:
                 await self.cancel(key)
         elif was_member and not is_member:
             await self.repo.incr(chat.tenant_id, "left")
             await self.repo.member_left(chat.tenant_id, "channel", key[1])
+            await self.repo.link_left(chat.tenant_id, key[1])
             await self.cancel(key)
 
     async def schedule(
@@ -160,7 +174,7 @@ class JoinRequests:
         except TimeoutError:
             return False
 
-    async def _send_welcome(self, bot: Bot, tenant_id: int, user_id: int) -> None:
+    async def _send_welcome(self, bot: Bot, tenant_id: int, user_id: int, link_id: int | None = None) -> None:
         video_note = await self.repo.setting(tenant_id, "video_note")
         if video_note:
             try:
@@ -175,7 +189,7 @@ class JoinRequests:
             await bot.send_message(
                 chat_id=user_id,
                 text=await welcome_text(self.repo, tenant_id),
-                reply_markup=await welcome_markup(self.repo, tenant_id),
+                reply_markup=await welcome_markup(self.repo, tenant_id, bot, link_id),
             )
             await self.repo.incr(tenant_id, "welcome_sent")
         except TelegramError as e:

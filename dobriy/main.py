@@ -22,20 +22,26 @@ from telegram.ext import (
 
 from dobriy import db, metrics
 from dobriy.antiraid import AntiRaid
+from dobriy.audience import Audience
 from dobriy.billing import Billing
 from dobriy.captcha import CAPTCHA_PREFIX, Captcha
 from dobriy.config import DATABASE_URL, LOG_PATH, METRICS_PORT, TOKEN, WATCHDOG_FAILURES, WATCHDOG_INTERVAL
 from dobriy.digest import Digest
 from dobriy.giveaways import ENTER_PREFIX, Giveaways
 from dobriy.join_requests import JoinRequests
+from dobriy.links import Links
 from dobriy.moderation import Moderator
 from dobriy.owner import OwnerPanel
+from dobriy.paid import REQUEST_PAID, Paid
 from dobriy.panel import Panel
 from dobriy.platforms import Clients, Kick, Twitch, YouTube
 from dobriy.posts import Posts
 from dobriy.profile import publish_profile
 from dobriy.repo import Repo
+from dobriy.rss import Feeds
 from dobriy.streams import StreamsPanel, StreamWatcher
+from dobriy.suggest import DECIDE_PREFIX, Suggestions
+from dobriy.team import Team
 from dobriy.tenants import ACTIVE, Tenants
 from dobriy.vip import Vip
 from dobriy.welcome import RULES_PREFIX, GroupWelcome
@@ -123,14 +129,32 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     billing = Billing(repo, tenants)
     captcha = Captcha(repo)
     digest = Digest(repo, tenants)
-    posts = Posts(repo, tenants)
+    posts = Posts(repo, tenants, cleaner=welcome.schedule_delete)
     antiraid = AntiRaid(repo, tenants)
     clients = Clients(Twitch(), Kick(), YouTube())
     watcher = StreamWatcher(repo, tenants, clients)
     streams = StreamsPanel(repo, tenants, clients)
     vip = Vip(repo, tenants, clients)
     giveaways = Giveaways(repo, tenants)
-    panel = Panel(repo, tenants, moderator, billing, posts, antiraid, sections=(streams, vip, giveaways), vip=vip)
+    links = Links(repo, tenants)
+    paid = Paid(repo, tenants)
+    audience = Audience(repo, tenants)
+    suggestions = Suggestions(repo, tenants)
+    feeds = Feeds(repo, tenants)
+    team = Team(repo, tenants)
+    panel = Panel(
+        repo,
+        tenants,
+        moderator,
+        billing,
+        posts,
+        antiraid,
+        sections=(streams, vip, giveaways, links, paid, audience, suggestions, feeds, team),
+        vip=vip,
+        team=team,
+        audience=audience,
+        suggestions=suggestions,
+    )
     owner = OwnerPanel(repo, tenants, billing)
     background: list[asyncio.Task] = []
 
@@ -150,6 +174,8 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
         background.append(asyncio.create_task(watcher.loop(app.bot)))
         background.append(asyncio.create_task(vip.loop(app.bot)))
         background.append(asyncio.create_task(giveaways.loop(app.bot)))
+        background.append(asyncio.create_task(audience.loop(app.bot)))
+        background.append(asyncio.create_task(feeds.loop(app.bot)))
         logger.info(f"Dobriy Manager started | restored {restored} pending approvals")
 
     async def on_shutdown(app: Application) -> None:
@@ -159,6 +185,7 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
         await captcha.stop()
         await vip.stop()
         await clients.close()
+        await feeds.close()
         saved = await join_requests.stop()
         await repo.close()
         logger.info(f"Dobriy Manager stopped | {saved} pending approvals saved")
@@ -179,29 +206,37 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     async def bot_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         change = update.my_chat_member
         user = change.from_user
-        pending = vip.pending_tenant(context.user_data) if user else None
         added = change.new_chat_member.status in ACTIVE
-        if pending and added and not await repo.chat(change.chat.id) and await tenants.can_manage(user.id, pending):
-            context.user_data.pop("vip_pending", None)
-            await vip.attach(context.bot, user.id, pending, change.chat.id, change.chat.title or "")
-            return
+        if user and added and not await repo.chat(change.chat.id):
+            for picker, key in ((vip, "vip_pending"), (paid, "paid_pending")):
+                pending = picker.pending_tenant(context.user_data)
+                if pending and await tenants.level(user.id, pending) >= picker.LEVEL:
+                    context.user_data.pop(key, None)
+                    await picker.attach(context.bot, user.id, pending, change.chat.id, change.chat.title or "")
+                    return
         await tenants.handle_bot_status(update, context)
 
     app.add_handler(ChatMemberHandler(bot_status, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatJoinRequestHandler(join_requests.handle_join_request))
     app.add_handler(ChatMemberHandler(join_requests.handle_member_update, ChatMemberHandler.CHAT_MEMBER))
 
-    async def private_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if await owner.handle_text(update, context):
+    async def private_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        if message.text and await owner.handle_text(update, context):
             return
-        for section in (posts, streams, giveaways):
+        for section in (suggestions, posts, streams, giveaways, links, paid, audience, feeds):
             if await section.handle_message(update, context):
                 return
-        await panel.handle_text(update, context)
-
-    async def private_video_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await posts.handle_message(update, context):
+        if message.video_note:
             await panel.handle_video_note(update, context)
+        elif message.text:
+            await panel.handle_text(update, context)
+
+    async def chat_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.message.chat_shared.request_id == REQUEST_PAID:
+            await paid.handle_chat_shared(update, context)
+        else:
+            await vip.handle_chat_shared(update, context)
 
     async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data.pop("owner_await", None)
@@ -212,6 +247,7 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, billing.successful_payment))
     app.add_handler(CommandHandler(["start", "stats"], panel.start, filters=private))
     app.add_handler(CommandHandler("cancel", cancel, filters=private))
+    app.add_handler(CommandHandler("stop", audience.stop, filters=private))
     app.add_handler(CommandHandler("paysupport", billing.paysupport, filters=private))
     app.add_handler(CommandHandler("terms", billing.terms, filters=private))
     app.add_handler(CommandHandler("admin", owner.command, filters=private))
@@ -219,18 +255,28 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     app.add_handler(CallbackQueryHandler(owner.callback, pattern="^o:"))
     app.add_handler(CallbackQueryHandler(captcha.callback, pattern=f"^{CAPTCHA_PREFIX}"))
     app.add_handler(CallbackQueryHandler(giveaways.enter, pattern=f"^{ENTER_PREFIX}"))
+    app.add_handler(CallbackQueryHandler(suggestions.decide, pattern=f"^{DECIDE_PREFIX}"))
     app.add_handler(CallbackQueryHandler(panel.callback))
-    app.add_handler(MessageHandler(private & filters.StatusUpdate.CHAT_SHARED, vip.handle_chat_shared))
-    app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, private_text))
-    app.add_handler(MessageHandler(private & filters.VIDEO_NOTE, private_video_note))
-    media = filters.PHOTO | filters.VIDEO | filters.ANIMATION | filters.Document.ALL | filters.AUDIO | filters.VOICE
-    app.add_handler(MessageHandler(private & media, posts.handle_message))
+    app.add_handler(MessageHandler(private & filters.StatusUpdate.CHAT_SHARED, chat_shared))
+    content = (
+        (filters.TEXT & ~filters.COMMAND)
+        | filters.VIDEO_NOTE
+        | filters.PHOTO
+        | filters.VIDEO
+        | filters.ANIMATION
+        | filters.Document.ALL
+        | filters.AUDIO
+        | filters.VOICE
+        | filters.POLL
+    )
+    app.add_handler(MessageHandler(private & content, private_message))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGES, moderator.handle_message))
     app.add_handler(ChatMemberHandler(moderator.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=1)
     app.add_handler(ChatMemberHandler(welcome.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=2)
     app.add_handler(ChatMemberHandler(antiraid.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=3)
     app.add_handler(ChatMemberHandler(captcha.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=4)
     app.add_handler(ChatMemberHandler(vip.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=5)
+    app.add_handler(ChatMemberHandler(paid.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=6)
     app.add_error_handler(on_error)
     return app
 

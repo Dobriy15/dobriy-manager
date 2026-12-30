@@ -33,6 +33,11 @@ STAT_KINDS = (
     "post_sent",
     "raid",
     "giveaway",
+    "broadcast_sent",
+    "funnel_sent",
+    "suggest_in",
+    "suggest_pub",
+    "rss_post",
 )
 
 
@@ -725,3 +730,299 @@ class Repo:
             tuple(row)
             for row in await self._all(select(db.cleanup.c.chat_id, db.cleanup.c.message_id, db.cleanup.c.delete_at))
         ]
+
+    async def _insert(self, table, **values) -> int:
+        async with self.engine.begin() as conn:
+            result = await conn.execute(insert(table).values(**values))
+            return result.inserted_primary_key[0]
+
+    async def add_invite_link(self, **values) -> int:
+        return await self._insert(db.invite_links, created_at=time.time(), **values)
+
+    async def invite_link(self, link_id: int):
+        return await self._one(select(db.invite_links).where(db.invite_links.c.id == link_id))
+
+    async def link_by_url(self, url: str):
+        return await self._one(select(db.invite_links).where(db.invite_links.c.link == url))
+
+    async def update_invite_link(self, link_id: int, **values) -> None:
+        await self._run(update(db.invite_links).where(db.invite_links.c.id == link_id).values(**values))
+
+    async def invite_links(self, tenant_id: int, kind: str, include_revoked: bool = False) -> list:
+        links = db.invite_links
+        query = select(links).where(links.c.tenant_id == tenant_id, links.c.kind == kind)
+        if not include_revoked:
+            query = query.where(links.c.revoked == 0)
+        return await self._all(query.order_by(links.c.id.desc()))
+
+    async def link_requested(self, link_id: int, tenant_id: int, user_id: int) -> None:
+        stmt = self._upsert(db.link_members).values(
+            link_id=link_id, user_id=user_id, tenant_id=tenant_id, requested_at=time.time()
+        )
+        await self._run(stmt.on_conflict_do_update(index_elements=["link_id", "user_id"], set_={"left_at": None}))
+
+    async def link_joined(self, tenant_id: int, user_id: int, link_id: int | None) -> int | None:
+        members = db.link_members
+        now = time.time()
+        if link_id is not None:
+            stmt = self._upsert(members).values(link_id=link_id, user_id=user_id, tenant_id=tenant_id, joined_at=now)
+            await self._run(
+                stmt.on_conflict_do_update(
+                    index_elements=["link_id", "user_id"], set_={"joined_at": now, "left_at": None}
+                )
+            )
+            return link_id
+        row = await self._one(
+            select(members.c.link_id)
+            .where(members.c.tenant_id == tenant_id, members.c.user_id == user_id, members.c.joined_at.is_(None))
+            .order_by(members.c.requested_at.desc())
+            .limit(1)
+        )
+        if row is None:
+            return None
+        await self._run(
+            update(members)
+            .where(members.c.link_id == row.link_id, members.c.user_id == user_id)
+            .values(joined_at=now, left_at=None)
+        )
+        return row.link_id
+
+    async def link_left(self, tenant_id: int, user_id: int) -> None:
+        members = db.link_members
+        await self._run(
+            update(members)
+            .where(
+                members.c.tenant_id == tenant_id,
+                members.c.user_id == user_id,
+                members.c.joined_at.is_not(None),
+                members.c.left_at.is_(None),
+            )
+            .values(left_at=time.time())
+        )
+
+    async def link_stats(self, link_id: int, days: int | None = None) -> dict[str, int]:
+        members = db.link_members
+        start = time.time() - days * DAY if days else 0
+        row = await self._one(
+            select(
+                func.count(members.c.requested_at),
+                func.count(members.c.joined_at),
+                func.count(members.c.left_at),
+                func.sum(case((members.c.joined_at >= start, 1), else_=0)),
+                func.sum(case((members.c.joined_at.is_not(None) & members.c.left_at.is_(None), 1), else_=0)),
+            ).where(members.c.link_id == link_id)
+        )
+        requested, joined, left, recent, active = (int(value or 0) for value in row)
+        return {"requested": requested, "joined": joined, "left": left, "recent": recent, "active": active}
+
+    async def user_link(self, tenant_id: int, user_id: int) -> int | None:
+        members = db.link_members
+        row = await self._one(
+            select(members.c.link_id)
+            .where(members.c.tenant_id == tenant_id, members.c.user_id == user_id)
+            .order_by(members.c.requested_at.desc())
+            .limit(1)
+        )
+        return row.link_id if row else None
+
+    async def subscribe(self, tenant_id: int, user_id: int, name: str, link_id: int | None) -> bool:
+        aud = db.audience
+        row = await self._one(select(aud.c.status).where(aud.c.tenant_id == tenant_id, aud.c.user_id == user_id))
+        if row is not None:
+            if row.status != "active":
+                await self._run(
+                    update(aud).where(aud.c.tenant_id == tenant_id, aud.c.user_id == user_id).values(status="active")
+                )
+            return False
+        await self._run(
+            insert(aud).values(
+                tenant_id=tenant_id, user_id=user_id, name=name, link_id=link_id, subscribed_at=time.time()
+            )
+        )
+        return True
+
+    async def subscriber(self, tenant_id: int, user_id: int):
+        aud = db.audience
+        return await self._one(select(aud).where(aud.c.tenant_id == tenant_id, aud.c.user_id == user_id))
+
+    async def set_subscriber(self, tenant_id: int, user_id: int, **values) -> None:
+        aud = db.audience
+        await self._run(update(aud).where(aud.c.tenant_id == tenant_id, aud.c.user_id == user_id).values(**values))
+
+    async def unsubscribe_everywhere(self, user_id: int) -> int:
+        aud = db.audience
+        return await self._run(
+            update(aud).where(aud.c.user_id == user_id, aud.c.status == "active").values(status="stopped")
+        )
+
+    def _audience_filter(self, tenant_id: int, segment: str):
+        aud = db.audience
+        conditions = [aud.c.tenant_id == tenant_id, aud.c.status == "active"]
+        if segment.isdigit():
+            conditions.append(aud.c.subscribed_at >= time.time() - int(segment) * DAY)
+        elif segment.startswith("l") and segment[1:].isdigit():
+            conditions.append(aud.c.link_id == int(segment[1:]))
+        return conditions
+
+    async def audience_count(self, tenant_id: int, segment: str = "all") -> int:
+        return int((await self._one(select(func.count()).where(*self._audience_filter(tenant_id, segment))))[0])
+
+    async def audience_totals(self, tenant_id: int) -> dict[str, int]:
+        aud = db.audience
+        rows = await self._all(
+            select(aud.c.status, func.count()).where(aud.c.tenant_id == tenant_id).group_by(aud.c.status)
+        )
+        totals = {"active": 0, "stopped": 0, "blocked": 0}
+        totals.update({status: int(count) for status, count in rows})
+        return totals
+
+    async def audience_batch(self, tenant_id: int, segment: str, after: int, limit: int) -> list[int]:
+        aud = db.audience
+        rows = await self._all(
+            select(aud.c.user_id)
+            .where(*self._audience_filter(tenant_id, segment), aud.c.user_id > after)
+            .order_by(aud.c.user_id)
+            .limit(limit)
+        )
+        return [row.user_id for row in rows]
+
+    async def add_step(self, **values) -> int:
+        return await self._insert(db.funnel_steps, created_at=time.time(), **values)
+
+    async def step(self, step_id: int):
+        return await self._one(select(db.funnel_steps).where(db.funnel_steps.c.id == step_id))
+
+    async def update_step(self, step_id: int, **values) -> None:
+        await self._run(update(db.funnel_steps).where(db.funnel_steps.c.id == step_id).values(**values))
+
+    async def delete_step(self, step_id: int) -> None:
+        await self._run(delete(db.funnel_steps).where(db.funnel_steps.c.id == step_id))
+
+    async def steps_of(self, tenant_id: int) -> list:
+        steps = db.funnel_steps
+        return await self._all(select(steps).where(steps.c.tenant_id == tenant_id).order_by(steps.c.delay, steps.c.id))
+
+    async def funnel_tenants(self) -> list[int]:
+        return [row[0] for row in await self._all(select(distinct(db.funnel_steps.c.tenant_id)))]
+
+    async def due_for_step(self, step, now: float, limit: int) -> list[int]:
+        aud = db.audience
+        rows = await self._all(
+            select(aud.c.user_id)
+            .where(
+                aud.c.tenant_id == step.tenant_id,
+                aud.c.status == "active",
+                aud.c.last_delay < step.delay,
+                aud.c.subscribed_at <= now - step.delay,
+                aud.c.subscribed_at >= step.created_at - step.delay,
+            )
+            .limit(limit)
+        )
+        return [row.user_id for row in rows]
+
+    async def add_broadcast(self, **values) -> int:
+        return await self._insert(db.broadcasts, created_at=time.time(), **values)
+
+    async def broadcast(self, broadcast_id: int):
+        return await self._one(select(db.broadcasts).where(db.broadcasts.c.id == broadcast_id))
+
+    async def update_broadcast(self, broadcast_id: int, **values) -> None:
+        await self._run(update(db.broadcasts).where(db.broadcasts.c.id == broadcast_id).values(**values))
+
+    async def delete_broadcast(self, broadcast_id: int) -> None:
+        await self._run(delete(db.broadcasts).where(db.broadcasts.c.id == broadcast_id))
+
+    async def broadcasts_of(self, tenant_id: int, limit: int = 10) -> list:
+        bc = db.broadcasts
+        return await self._all(select(bc).where(bc.c.tenant_id == tenant_id).order_by(bc.c.id.desc()).limit(limit))
+
+    async def runnable_broadcasts(self, now: float) -> list:
+        bc = db.broadcasts
+        return await self._all(
+            select(bc)
+            .where((bc.c.status == "sending") | ((bc.c.status == "scheduled") & (bc.c.send_at <= now)))
+            .order_by(bc.c.id)
+        )
+
+    async def add_suggestion(self, **values) -> int:
+        return await self._insert(db.suggestions, created_at=time.time(), **values)
+
+    async def suggestion(self, suggestion_id: int):
+        return await self._one(select(db.suggestions).where(db.suggestions.c.id == suggestion_id))
+
+    async def update_suggestion(self, suggestion_id: int, **values) -> None:
+        await self._run(update(db.suggestions).where(db.suggestions.c.id == suggestion_id).values(**values))
+
+    async def suggestion_counts(self, tenant_id: int, days: int = 30) -> dict[str, int]:
+        sg = db.suggestions
+        rows = await self._all(
+            select(sg.c.status, func.count())
+            .where(sg.c.tenant_id == tenant_id, sg.c.created_at >= time.time() - days * DAY)
+            .group_by(sg.c.status)
+        )
+        counts = {"pending": 0, "published": 0, "rejected": 0}
+        counts.update({status: int(count) for status, count in rows})
+        return counts
+
+    async def suggestions_today(self, tenant_id: int, user_id: int) -> int:
+        sg = db.suggestions
+        return int(
+            (
+                await self._one(
+                    select(func.count()).where(
+                        sg.c.tenant_id == tenant_id, sg.c.user_id == user_id, sg.c.created_at >= time.time() - DAY
+                    )
+                )
+            )[0]
+        )
+
+    async def ban_suggester(self, tenant_id: int, user_id: int) -> None:
+        stmt = self._upsert(db.suggest_bans).values(tenant_id=tenant_id, user_id=user_id)
+        await self._run(stmt.on_conflict_do_nothing(index_elements=["tenant_id", "user_id"]))
+
+    async def suggester_banned(self, tenant_id: int, user_id: int) -> bool:
+        bans = db.suggest_bans
+        row = await self._one(select(bans.c.user_id).where(bans.c.tenant_id == tenant_id, bans.c.user_id == user_id))
+        return row is not None
+
+    async def clear_suggest_bans(self, tenant_id: int) -> int:
+        return await self._run(delete(db.suggest_bans).where(db.suggest_bans.c.tenant_id == tenant_id))
+
+    async def add_feed(self, **values) -> int:
+        return await self._insert(db.feeds, created_at=time.time(), **values)
+
+    async def feed(self, feed_id: int):
+        return await self._one(select(db.feeds).where(db.feeds.c.id == feed_id))
+
+    async def update_feed(self, feed_id: int, **values) -> None:
+        await self._run(update(db.feeds).where(db.feeds.c.id == feed_id).values(**values))
+
+    async def delete_feed(self, feed_id: int) -> None:
+        await self._run(delete(db.feeds).where(db.feeds.c.id == feed_id))
+
+    async def feeds_of(self, tenant_id: int) -> list:
+        return await self._all(select(db.feeds).where(db.feeds.c.tenant_id == tenant_id).order_by(db.feeds.c.id))
+
+    async def all_feeds(self) -> list:
+        return await self._all(select(db.feeds).order_by(db.feeds.c.checked_at))
+
+    async def add_member(self, tenant_id: int, user_id: int, role: str, name: str) -> None:
+        stmt = self._upsert(db.team).values(
+            tenant_id=tenant_id, user_id=user_id, role=role, name=name, added_at=time.time()
+        )
+        await self._run(stmt.on_conflict_do_update(index_elements=["tenant_id", "user_id"], set_={"role": role}))
+
+    async def remove_member(self, tenant_id: int, user_id: int) -> None:
+        await self._run(delete(db.team).where(db.team.c.tenant_id == tenant_id, db.team.c.user_id == user_id))
+
+    async def team_of(self, tenant_id: int) -> list:
+        return await self._all(select(db.team).where(db.team.c.tenant_id == tenant_id).order_by(db.team.c.added_at))
+
+    async def team_role(self, tenant_id: int, user_id: int) -> str | None:
+        row = await self._one(
+            select(db.team.c.role).where(db.team.c.tenant_id == tenant_id, db.team.c.user_id == user_id)
+        )
+        return row.role if row else None
+
+    async def team_tenants(self, user_id: int) -> list[int]:
+        return [row[0] for row in await self._all(select(db.team.c.tenant_id).where(db.team.c.user_id == user_id))]

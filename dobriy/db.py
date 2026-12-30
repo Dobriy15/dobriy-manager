@@ -169,6 +169,8 @@ posts = Table(
     Column("error", Text),
     Column("created_by", BigInteger, nullable=False),
     Column("created_at", Float, nullable=False),
+    Column("repeat", String(8), nullable=False, server_default=""),
+    Column("delete_after", Integer, nullable=False, server_default="0"),
 )
 
 member_log = Table(
@@ -289,6 +291,124 @@ giveaway_entries = Table(
     Column("user_id", BigInteger, primary_key=True, autoincrement=False),
     Column("name", Text, nullable=False),
     Column("created_at", Float, nullable=False),
+)
+
+invite_links = Table(
+    "invite_links",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("chat_id", BigInteger, nullable=False),
+    Column("kind", String(8), nullable=False, server_default="track"),
+    Column("link", Text, nullable=False, unique=True),
+    Column("name", Text, nullable=False),
+    Column("cost", Float, nullable=False, server_default="0"),
+    Column("price", Integer, nullable=False, server_default="0"),
+    Column("revoked", Integer, nullable=False, server_default="0"),
+    Column("created_at", Float, nullable=False),
+)
+
+link_members = Table(
+    "link_members",
+    metadata,
+    Column("link_id", Integer, ForeignKey("invite_links.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("requested_at", Float),
+    Column("joined_at", Float, index=True),
+    Column("left_at", Float),
+)
+
+audience = Table(
+    "audience",
+    metadata,
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("name", Text, nullable=False, server_default=""),
+    Column("link_id", Integer),
+    Column("subscribed_at", Float, nullable=False, index=True),
+    Column("status", String(8), nullable=False, server_default="active"),
+    Column("last_delay", Integer, nullable=False, server_default="-1"),
+)
+
+funnel_steps = Table(
+    "funnel_steps",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("delay", Integer, nullable=False),
+    Column("source_chat_id", BigInteger, nullable=False),
+    Column("source_message_id", BigInteger, nullable=False),
+    Column("button_text", Text),
+    Column("button_url", Text),
+    Column("created_at", Float, nullable=False),
+)
+
+broadcasts = Table(
+    "broadcasts",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("source_chat_id", BigInteger, nullable=False),
+    Column("source_message_id", BigInteger, nullable=False),
+    Column("button_text", Text),
+    Column("button_url", Text),
+    Column("audience", String(16), nullable=False, server_default="all"),
+    Column("status", String(16), nullable=False, server_default="draft"),
+    Column("send_at", Float, index=True),
+    Column("total", Integer, nullable=False, server_default="0"),
+    Column("sent", Integer, nullable=False, server_default="0"),
+    Column("failed", Integer, nullable=False, server_default="0"),
+    Column("cursor", BigInteger, nullable=False, server_default="0"),
+    Column("created_by", BigInteger, nullable=False),
+    Column("created_at", Float, nullable=False),
+    Column("finished_at", Float),
+)
+
+suggestions = Table(
+    "suggestions",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("user_id", BigInteger, nullable=False),
+    Column("name", Text, nullable=False, server_default=""),
+    Column("chat_id", BigInteger, nullable=False),
+    Column("message_id", BigInteger, nullable=False),
+    Column("status", String(16), nullable=False, server_default="pending"),
+    Column("created_at", Float, nullable=False),
+    Column("decided_by", BigInteger),
+    Column("decided_at", Float),
+)
+
+suggest_bans = Table(
+    "suggest_bans",
+    metadata,
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+)
+
+feeds = Table(
+    "feeds",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("url", Text, nullable=False),
+    Column("title", Text, nullable=False, server_default=""),
+    Column("seen", Text, nullable=False, server_default="[]"),
+    Column("failures", Integer, nullable=False, server_default="0"),
+    Column("checked_at", Float, nullable=False, server_default="0"),
+    Column("posted", Integer, nullable=False, server_default="0"),
+    Column("created_at", Float, nullable=False),
+)
+
+team = Table(
+    "team",
+    metadata,
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False, index=True),
+    Column("role", String(16), nullable=False),
+    Column("name", Text, nullable=False, server_default=""),
+    Column("added_at", Float, nullable=False),
 )
 
 

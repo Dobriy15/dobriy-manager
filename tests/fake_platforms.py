@@ -128,3 +128,28 @@ def youtube_video(video_id: str, state: str = "none", live: bool = False) -> dic
     if live:
         item["liveStreamingDetails"] = {"actualStartTime": "2026-12-30T10:00:00Z", "concurrentViewers": "321"}
     return item
+
+
+RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Example News</title>
+{items}
+</channel></rss>"""
+ITEM = "<item><guid>{guid}</guid><title>{title}</title><link>https://news.example.com/{guid}</link>\
+<description>&lt;p&gt;{body}&lt;/p&gt;</description></item>"
+
+
+class NewsFeed:
+    def __init__(self):
+        self.items = [("a2", "Second story", "More text"), ("a1", "First story", "Some text")]
+        self.fail = False
+
+    async def resolve(self, host: str, port: int) -> bool:
+        return host != "internal.example"
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/old":
+            return httpx.Response(301, headers={"location": "https://news.example.com/feed"})
+        if self.fail or request.url.path != "/feed":
+            return httpx.Response(500)
+        items = "".join(ITEM.format(guid=g, title=title, body=body) for g, title, body in self.items)
+        return httpx.Response(200, content=RSS.format(items=items).encode())

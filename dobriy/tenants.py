@@ -17,7 +17,9 @@ REQUIRED_RIGHTS = {
     "channel": ("can_invite_users",),
     "group": ("can_delete_messages", "can_restrict_members"),
     "vip": ("can_invite_users", "can_restrict_members"),
+    "paid": ("can_invite_users",),
 }
+LEVELS = {"owner": 3, "editor": 2, "moderator": 1}
 RIGHT_KEYS = {
     "can_invite_users": "right_invite",
     "can_delete_messages": "right_delete",
@@ -42,8 +44,24 @@ class Tenants:
     async def lang_of(self, user_id: int, telegram_code: str | None = None) -> str:
         return await self.repo.user_lang(user_id) or pick_language(telegram_code)
 
+    async def role_of(self, user_id: int, tenant_id: int) -> str | None:
+        owner = await self.repo.owner_of(tenant_id)
+        if owner is None:
+            return None
+        if user_id in OWNER_IDS or owner == user_id:
+            return "owner"
+        return await self.repo.team_role(tenant_id, user_id)
+
     async def can_manage(self, user_id: int, tenant_id: int) -> bool:
-        return user_id in OWNER_IDS or await self.repo.owner_of(tenant_id) == user_id
+        return await self.role_of(user_id, tenant_id) is not None
+
+    async def level(self, user_id: int, tenant_id: int) -> int:
+        return LEVELS.get(await self.role_of(user_id, tenant_id) or "", 0)
+
+    async def managers(self, tenant_id: int, level: int = 1) -> list[int]:
+        owner = await self.repo.owner_of(tenant_id)
+        team = [row.user_id for row in await self.repo.team_of(tenant_id) if LEVELS.get(row.role, 0) >= level]
+        return ([owner] if owner else []) + team
 
     async def handle_bot_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         change = update.my_chat_member

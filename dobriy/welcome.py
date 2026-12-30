@@ -144,10 +144,10 @@ class GroupWelcome:
             await bot.delete_message(chat_id=chat_id, message_id=message_id)
         except NetworkError as e:
             if not isinstance(e, BadRequest):
-                logger.warning(f"Could not delete group welcome {message_id}, will retry after restart: {e}")
+                logger.warning(f"Could not delete message {message_id} in {chat_id}, will retry after restart: {e}")
                 return
         except TelegramError as e:
-            logger.info(f"Could not delete group welcome {message_id}: {e}")
+            logger.info(f"Could not delete message {message_id} in {chat_id}: {e}")
         await self.repo.remove_cleanup(chat_id, message_id)
         batch = self._batches.get(chat_id)
         if batch and batch.message_id == message_id:

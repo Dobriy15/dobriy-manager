@@ -15,6 +15,7 @@ from dobriy.config import (
     APPROVE_DELAY_CHOICES,
     BUTTONS_MAX,
     CHANNEL_RIGHTS,
+    CHANNEL_TYPES,
     GROUP_RIGHTS,
     LANGUAGES,
     PLANS,
@@ -30,7 +31,7 @@ from dobriy.join_requests import welcome_text
 from dobriy.moderation import Moderator
 from dobriy.posts import Posts
 from dobriy.repo import Repo
-from dobriy.tenants import Tenants
+from dobriy.tenants import LEVELS, Tenants
 from dobriy.ui import Screen, button, delay_label, fmt, parse_button, percent
 from dobriy.welcome import rules_text
 
@@ -71,8 +72,78 @@ EDIT_SCREENS = {
     "live_text": "pf",
     "sc_add": "sc",
     "gw_prize": "gw",
+    "link_new": "lk",
+    "link_cost": "lk",
+    "paid_price": "pd",
+    "fn_step": "fn",
+    "fs_button": "fn",
+    "bc_new": "bc",
+    "bc_button": "bc",
+    "bc_date": "bc",
+    "feed_url": "rs",
 }
-EXTRA_TOGGLES = ("auto_announce", "yt_videos", "clips_digest", "schedule_today", "schedule_remind")
+EXTRA_TOGGLES = (
+    "auto_announce",
+    "yt_videos",
+    "clips_digest",
+    "schedule_today",
+    "schedule_remind",
+    "lead_button",
+    "suggest",
+    "suggest_notify",
+)
+MODERATOR, EDITOR, OWNER = 1, 2, 3
+PANEL_LEVELS = {
+    "m": MODERATOR,
+    "ch": MODERATOR,
+    "gr": MODERATOR,
+    "st": MODERATOR,
+    "chart": MODERATOR,
+    "ul": MODERATOR,
+    "md": MODERATOR,
+    "set": MODERATOR,
+    "ru": MODERATOR,
+    "sw": MODERATOR,
+    "ln": MODERATOR,
+    "rureset": MODERATOR,
+    "lnclr": MODERATOR,
+    "raidoff": MODERATOR,
+    "wl": EDITOR,
+    "vndel": EDITOR,
+    "btdel": EDITOR,
+    "delay": EDITOR,
+}
+FIELD_LEVELS = {
+    "rules": MODERATOR,
+    "sw_add": MODERATOR,
+    "sw_del": MODERATOR,
+    "ln_add": MODERATOR,
+    "welcome_text": EDITOR,
+    "video_note": EDITOR,
+    "button": EDITOR,
+}
+TOGGLE_LEVELS = {
+    "moderation": MODERATOR,
+    "mod_links": MODERATOR,
+    "mod_forwards": MODERATOR,
+    "mod_stopwords": MODERATOR,
+    "mod_flood": MODERATOR,
+    "mod_channels": MODERATOR,
+    "mod_mute": MODERATOR,
+    "group_welcome": MODERATOR,
+    "captcha": MODERATOR,
+    "antiraid": MODERATOR,
+    "suggest": MODERATOR,
+    "suggest_notify": MODERATOR,
+    "auto_approve": EDITOR,
+    "welcome": EDITOR,
+    "lead_button": EDITOR,
+    "auto_announce": EDITOR,
+    "yt_videos": EDITOR,
+    "clips_digest": EDITOR,
+    "schedule_today": EDITOR,
+    "schedule_remind": EDITOR,
+}
 WEEKDAYS = ("wd_mon", "wd_tue", "wd_wed", "wd_thu", "wd_fri", "wd_sat", "wd_sun")
 CHART_DAYS = {"7": 7, "30": 30, "0": 90, "1": 7}
 
@@ -88,6 +159,9 @@ class Panel:
         antiraid: AntiRaid,
         sections: tuple = (),
         vip=None,
+        team=None,
+        audience=None,
+        suggestions=None,
     ):
         self.repo = repo
         self.tenants = tenants
@@ -97,6 +171,26 @@ class Panel:
         self.antiraid = antiraid
         self.sections = (posts, *sections)
         self.vip = vip
+        self.team = team
+        self.audience = audience
+        self.suggestions = suggestions
+        self.levels = dict(PANEL_LEVELS)
+        self.field_levels = dict(FIELD_LEVELS)
+        for section in self.sections:
+            level = getattr(section, "LEVEL", EDITOR)
+            for name in (*section.ACTIONS, *section.SCREENS):
+                self.levels[name] = level
+            for field in section.FIELDS:
+                self.field_levels[field] = level
+
+    def required(self, action: str) -> int:
+        name, _, arg = action.partition(":")
+        key = arg.partition(":")[0]
+        if name in ("ed", "ask"):
+            return self.field_levels.get(key, OWNER)
+        if name == "tg":
+            return TOGGLE_LEVELS.get(key, OWNER)
+        return self.levels.get(name, OWNER)
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
@@ -108,6 +202,18 @@ class Panel:
             logger.info(f"REFERRAL | user_id={user.id} | referrer={referrer}")
         if payload.startswith("vip") and payload[3:].isdigit() and self.vip is not None:
             await self.vip.start(update, context, int(payload[3:]))
+            return
+        if payload.startswith("sg") and payload[2:].isdigit() and self.suggestions is not None:
+            await self.suggestions.start(update, context, int(payload[2:]))
+            return
+        if payload.startswith("s") and payload[1:].partition("_")[0].isdigit() and self.audience is not None:
+            await self.audience.subscribe(update, context, payload[1:])
+            return
+        if (
+            payload.startswith("tm")
+            and self.team is not None
+            and not await self.team.accept(update, context, payload[2:])
+        ):
             return
         if await self.repo.user_lang(user.id) is None:
             text, keyboard = self._language_screen(await self.tenants.lang_of(user.id, user.language_code), "lang")
@@ -135,16 +241,19 @@ class Panel:
             screen = self._language_screen(await self.tenants.lang_of(user_id), "lang")
         elif data == "home":
             screen = await self._home(context.bot, user_id)
-        elif data.startswith("t") and ":" in data:
+        elif data.startswith("t") and ":" in data and data[1:].partition(":")[0].isdigit():
             head, _, action = data.partition(":")
             tenant_id = int(head[1:])
             lang = await self.tenants.lang_of(user_id)
-            if not await self.tenants.can_manage(user_id, tenant_id):
+            role = await self.tenants.role_of(user_id, tenant_id)
+            if role is None or LEVELS[role] < self.required(action):
                 await query.answer(t(lang, "no_access"), show_alert=True)
                 return
             notice, target = await self._apply(context, user_id, tenant_id, lang, action)
             lang = await self.tenants.lang_of(user_id)
-            screen = await self.render(context.bot, tenant_id, lang, target)
+            if LEVELS[role] < self.required(target):
+                target = "m"
+            screen = await self.render(context.bot, tenant_id, lang, target, role)
         else:
             await query.answer()
             return
@@ -172,6 +281,9 @@ class Panel:
             kind, _, period = arg.partition(":")
             sent = await self.send_chart(context.bot, user_id, tenant_id, lang, kind, period)
             return t(lang, "chart_sent" if sent else "chart_empty"), f"st:{period}"
+        if name == "ctype" and arg in CHANNEL_TYPES:
+            await self.repo.set_setting(tenant_id, "channel_type", arg)
+            return t(lang, "saved"), "m"
         if name == "pause":
             running = await self.repo.toggle(tenant_id, "bot_enabled")
             return t(lang, "toast_running" if running else "toast_paused"), "m"
@@ -291,10 +403,12 @@ class Panel:
     async def _home(self, bot: Bot, user_id: int) -> Screen:
         lang = await self.tenants.lang_of(user_id)
         tenant_ids = await self.repo.tenants_of(user_id)
+        tenant_ids += [tid for tid in await self.repo.team_tenants(user_id) if tid not in tenant_ids]
         if not tenant_ids:
             return self._onboarding(bot, lang)
         if len(tenant_ids) == 1:
-            return await self.render(bot, tenant_ids[0], lang, "m")
+            role = await self.tenants.role_of(user_id, tenant_ids[0]) or "moderator"
+            return await self.render(bot, tenant_ids[0], lang, "m", role)
         rows = []
         for tenant_id in tenant_ids:
             chats = await self.repo.chats_of(tenant_id)
@@ -325,9 +439,11 @@ class Panel:
         rows = [[button(LANGUAGE_NAMES[code], f"{prefix}:{code}")] for code in LANGUAGES]
         return t(lang, "choose_language"), InlineKeyboardMarkup(rows)
 
-    async def render(self, bot: Bot, tenant_id: int, lang: str, screen: str) -> Screen:
+    async def render(self, bot: Bot, tenant_id: int, lang: str, screen: str, role: str = "owner") -> Screen:
         kind, _, arg = screen.partition(":")
         p = f"t{tenant_id}:"
+        if kind == "ty":
+            return self._type_screen(tenant_id, lang, back=True)
         if kind == "ch":
             return await self._channel_screen(bot, tenant_id, lang, arg)
         if kind == "gr":
@@ -335,7 +451,7 @@ class Panel:
         if kind == "md":
             return await self._moderation_screen(tenant_id, lang, arg)
         if kind == "set":
-            return await self._settings_screen(tenant_id, lang)
+            return await self._settings_screen(tenant_id, lang, role)
         if kind == "wl":
             return await self._welcome_screen(tenant_id, lang)
         if kind == "ru":
@@ -368,10 +484,23 @@ class Panel:
         if kind == "ask":
             back = EDIT_SCREENS.get(arg, "set")
             return t(lang, f"ask_{arg}"), InlineKeyboardMarkup([[button(t(lang, "btn_back"), p + back)]])
-        return await self._main_screen(bot, tenant_id, lang)
+        if role == "owner" and not await self.repo.setting(tenant_id, "channel_type"):
+            return self._type_screen(tenant_id, lang)
+        return await self._main_screen(bot, tenant_id, lang, role)
 
-    async def _main_screen(self, bot: Bot, tenant_id: int, lang: str) -> Screen:
+    def _type_screen(self, tenant_id: int, lang: str, back: bool = False) -> Screen:
         p = f"t{tenant_id}:"
+        rows = [
+            [button(t(lang, f"ct_{a}"), f"{p}ctype:{a}"), button(t(lang, f"ct_{b}"), f"{p}ctype:{b}")]
+            for a, b in zip(CHANNEL_TYPES[::2], CHANNEL_TYPES[1::2], strict=True)
+        ]
+        if back:
+            rows.append([button(t(lang, "btn_back"), p + "set")])
+        return f"<b>{t(lang, 'ct_title')}</b>\n\n{t(lang, 'ct_intro')}", InlineKeyboardMarkup(rows)
+
+    async def _main_screen(self, bot: Bot, tenant_id: int, lang: str, role: str = "owner") -> Screen:
+        p = f"t{tenant_id}:"
+        level = LEVELS[role]
         chats = await self.repo.chats_of(tenant_id)
         channel, group = chats.get("channel"), chats.get("group")
         s = await self.repo.period(tenant_id, 1)
@@ -408,20 +537,24 @@ class Panel:
         if await raid_active(self.repo, tenant_id):
             lines += ["", t(lang, "raid_active")]
             rows.append([button(t(lang, "btn_raid_off"), p + "raidoff")])
-        rows += [
-            [button(t(lang, "btn_channel"), p + "ch:1"), button(t(lang, "btn_chat"), p + "gr:1")],
-            [button(t(lang, "btn_analytics"), p + "st:30"), button(t(lang, "btn_moderation"), p + "md:1")],
-            [button(t(lang, "btn_posts"), p + "po"), button(t(lang, "btn_streams"), p + "pf")],
-            [button(t(lang, "btn_giveaways"), p + "gw"), button(t(lang, "btn_vip"), p + "vp")],
-            [
-                button(t(lang, "btn_settings"), p + "set"),
-                button(t(lang, "btn_pause" if enabled else "btn_resume"), p + "pause"),
-            ],
-            [button(t(lang, "btn_subscription"), p + "sub"), button(t(lang, "btn_referral"), p + "rf")],
-            [button(t(lang, "btn_connect"), p + "con"), button(t(lang, "btn_language"), p + "ul")],
-            [button(t(lang, "btn_refresh"), p + "m")],
+        streamer = await self.repo.setting(tenant_id, "channel_type") == "streamer"
+        layout = [
+            [("btn_channel", "ch:1"), ("btn_chat", "gr:1")],
+            [("btn_analytics", "st:30"), ("btn_moderation", "md:1")],
+            [("btn_posts", "po"), ("btn_audience", "au")],
+            [("btn_giveaways", "gw"), ("btn_suggest", "sg")],
+            [("btn_paid", "pd"), ("btn_team", "tm")],
+            [("btn_streams", "pf"), ("btn_vip", "vp")] if streamer else [],
+            [("btn_settings", "set"), ("btn_pause" if enabled else "btn_resume", "pause")],
+            [("btn_subscription", "sub"), ("btn_referral", "rf")],
+            [("btn_connect", "con"), ("btn_language", "ul")],
+            [("btn_refresh", "m")],
         ]
-        if len(await self.repo.tenants_of(await self.repo.owner_of(tenant_id))) > 1:
+        for row in layout:
+            allowed = [button(t(lang, key), p + target) for key, target in row if self.required(target) <= level]
+            if allowed:
+                rows.append(allowed)
+        if role != "owner" or len(await self.repo.tenants_of(await self.repo.owner_of(tenant_id))) > 1:
             rows.append([button(t(lang, "btn_my_channels"), "home")])
         return "\n".join(lines), InlineKeyboardMarkup(rows)
 
@@ -763,34 +896,42 @@ class Panel:
             return []
         return ["", f"<b>{title}</b>"] + [f"{i}. {escape(name)} — {fmt(n)}" for i, (name, n) in enumerate(rows, 1)]
 
-    async def _settings_screen(self, tenant_id: int, lang: str) -> Screen:
+    async def _settings_screen(self, tenant_id: int, lang: str, role: str = "owner") -> Screen:
         p = f"t{tenant_id}:"
+        level = LEVELS[role]
         enabled = await self.repo.enabled(tenant_id, "bot_enabled")
         delay = delay_label(lang, int(await self.repo.setting(tenant_id, "approve_delay")))
-        rows = [
-            [
-                button(
-                    f"{t(lang, 'tg_bot_enabled')}: {t(lang, 'state_running' if enabled else 'state_paused')}",
-                    p + "tg:bot_enabled",
-                )
-            ]
-        ]
+        rows = []
+        if level >= OWNER:
+            state = t(lang, "state_running" if enabled else "state_paused")
+            rows.append([button(f"{t(lang, 'tg_bot_enabled')}: {state}", p + "tg:bot_enabled")])
         for key in TOGGLES:
+            if self.required(f"tg:{key}") > level:
+                continue
             state = t(lang, "on" if await self.repo.enabled(tenant_id, key) else "off")
             rows.append([button(f"{t(lang, 'tg_' + key)}: {state}", p + f"tg:{key}")])
             if key == "auto_approve":
                 rows.append([button(t(lang, "delay_label", delay=delay), p + "delay")])
-        rows += [
-            [button(t(lang, "btn_welcome"), p + "wl"), button(t(lang, "btn_rules"), p + "ru")],
-            [button(t(lang, "btn_stopwords"), p + "sw"), button(t(lang, "btn_links"), p + "ln")],
-            [
-                button(
-                    t(lang, "btn_audience_lang", name=LANGUAGE_NAMES[await self.repo.setting(tenant_id, "lang")]),
-                    p + "al",
-                )
-            ],
-            [button(t(lang, "btn_back"), p + "m")],
+        extra = [
+            [("btn_welcome", "wl"), ("btn_rules", "ru")],
+            [("btn_stopwords", "sw"), ("btn_links", "ln")],
         ]
+        for row in extra:
+            allowed = [button(t(lang, key), p + target) for key, target in row if self.required(target) <= level]
+            if allowed:
+                rows.append(allowed)
+        if level >= OWNER:
+            kind = await self.repo.setting(tenant_id, "channel_type") or "other"
+            rows += [
+                [
+                    button(
+                        t(lang, "btn_audience_lang", name=LANGUAGE_NAMES[await self.repo.setting(tenant_id, "lang")]),
+                        p + "al",
+                    )
+                ],
+                [button(t(lang, "btn_channel_type", type=t(lang, f"ct_{kind}")), p + "ty")],
+            ]
+        rows.append([button(t(lang, "btn_back"), p + "m")])
         return f"<b>{t(lang, 'set_title')}</b>\n\n{t(lang, 'set_hint')}", InlineKeyboardMarkup(rows)
 
     async def _welcome_screen(self, tenant_id: int, lang: str) -> Screen:

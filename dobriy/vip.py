@@ -51,6 +51,7 @@ BOT_RIGHTS = ChatAdministratorRights(
 
 
 class Vip:
+    LEVEL = 3
     ACTIONS = ("vpsel", "vpdel")
     SCREENS = ("vp",)
     FIELDS = ()

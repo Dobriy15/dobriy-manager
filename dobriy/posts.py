@@ -10,7 +10,7 @@ from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from dobriy.config import POST_CHECK_SECONDS, TIMEZONE, local_now
+from dobriy.config import DELETE_AFTER_CHOICES, POST_CHECK_SECONDS, REPEAT_CHOICES, TIMEZONE, local_now
 from dobriy.i18n import t
 from dobriy.repo import Repo
 from dobriy.tenants import Tenants
@@ -22,6 +22,7 @@ POST_FIELDS = ("post_new", "announce", "post_button", "post_date")
 TARGETS = ("channel", "group", "both")
 PRESETS = {"1h": 3600, "3h": 3 * 3600}
 TOMORROW_HOURS = (10, 19)
+REPEAT_SECONDS = {"1d": 86400, "7d": 7 * 86400}
 MAX_AHEAD_DAYS = 60
 DATE = re.compile(r"^(?:(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s+)?(\d{1,2})[:.](\d{2})$")
 
@@ -80,13 +81,18 @@ class Posts:
         "pdate",
         "pcan",
         "pdel",
+        "prep",
+        "pdla",
     )
     SCREENS = ("po", "pe", "pt", "pl", "an")
     FIELDS = POST_FIELDS
 
-    def __init__(self, repo: Repo, tenants: Tenants):
+    LEVEL = 2
+
+    def __init__(self, repo: Repo, tenants: Tenants, cleaner=None):
         self.repo = repo
         self.tenants = tenants
+        self.cleaner = cleaner
 
     def _markup(self, post) -> InlineKeyboardMarkup | None:
         if post.button_text and post.button_url:
@@ -103,6 +109,9 @@ class Posts:
         return t(lang, f"po_t_{post.targets}")
 
     async def publish(self, bot: Bot, post_id: int) -> list[str]:
+        return (await self._publish(bot, post_id))[1]
+
+    async def _publish(self, bot: Bot, post_id: int) -> tuple[int, list[str]]:
         post = await self.repo.post(post_id)
         chats = await self.repo.chats_of(post.tenant_id)
         lang = await self.tenants.lang_of(post.created_by)
@@ -118,19 +127,26 @@ class Posts:
                     ref.chat_id, post.source_chat_id, post.source_message_id, reply_markup=self._markup(post)
                 )
                 sent += 1
+                if post.delete_after and self.cleaner is not None:
+                    await self.cleaner(bot, ref.chat_id, copied.message_id, time.time() + post.delete_after)
                 if post.pin and kind == "group":
                     with contextlib.suppress(TelegramError):
                         await bot.pin_chat_message(ref.chat_id, copied.message_id, disable_notification=True)
             except TelegramError as e:
                 errors.append(f"{t(lang, 'po_t_' + kind)}: {friendly_error(lang, str(e))}")
                 logger.warning(f"Post {post_id} not published to {kind} of tenant {post.tenant_id}: {e}")
-        await self.repo.update_post(
-            post_id, status="sent" if sent else "failed", sent_at=time.time(), error="; ".join(errors) or None
-        )
+        values = {"status": "sent" if sent else "failed", "sent_at": time.time(), "error": "; ".join(errors) or None}
+        if post.repeat in REPEAT_SECONDS:
+            step = REPEAT_SECONDS[post.repeat]
+            following = max(post.send_at or 0, time.time() - step) + step
+            while following <= time.time():
+                following += step
+            values.update(status="scheduled", send_at=following)
+        await self.repo.update_post(post_id, **values)
         if sent:
             await self.repo.incr(post.tenant_id, "post_sent")
             logger.info(f"POST | tenant={post.tenant_id} | post={post_id} | targets={post.targets}")
-        return errors
+        return sent, errors
 
     async def publish_due(self, bot: Bot) -> int:
         count = 0
@@ -140,10 +156,13 @@ class Posts:
             if not (await self.repo.access(post.tenant_id)).active:
                 await self.repo.update_post(post.id, status="failed", error=t(lang, "po_access"))
                 errors = [t(lang, "po_access")]
+                sent = 0
             else:
-                errors = await self.publish(bot, post.id)
-            fresh = await self.repo.post(post.id)
-            key = "po_notify_sent" if fresh.status == "sent" else "po_notify_failed"
+                sent, errors = await self._publish(bot, post.id)
+            if post.repeat and not errors:
+                count += 1
+                continue
+            key = "po_notify_sent" if sent else "po_notify_failed"
             with contextlib.suppress(TelegramError):
                 await bot.send_message(
                     post.created_by,
@@ -257,7 +276,7 @@ class Posts:
                 return t(lang, "po_access"), self._back(post)
             errors = await self.publish(context.bot, post.id)
             fresh = await self.repo.post(post.id)
-            if fresh.status == "sent":
+            if fresh.status == "sent" or fresh.status == "scheduled" and not errors:
                 return t(lang, "po_published") + (f" ({'; '.join(errors)})" if errors else ""), "po"
             return t(lang, "po_publish_failed", error="; ".join(errors)), f"pe:{post.id}"
         elif name == "pat":
@@ -271,6 +290,13 @@ class Posts:
             return "", "ask:post_date"
         elif name == "pcan":
             await self.repo.update_post(post.id, status="draft", send_at=None)
+        elif name == "prep":
+            following = REPEAT_CHOICES[(REPEAT_CHOICES.index(post.repeat) + 1) % len(REPEAT_CHOICES)]
+            await self.repo.update_post(post.id, repeat=following)
+        elif name == "pdla":
+            current = DELETE_AFTER_CHOICES.index(post.delete_after) if post.delete_after in DELETE_AFTER_CHOICES else 0
+            following = DELETE_AFTER_CHOICES[(current + 1) % len(DELETE_AFTER_CHOICES)]
+            await self.repo.update_post(post.id, delete_after=following)
         elif name == "pdel":
             await self.repo.delete_post(post.id)
             return t(lang, "po_deleted"), "po"
@@ -337,11 +363,14 @@ class Posts:
             [button(t(lang, "btn_po_new"), p + "ponew")],
             [button(t(lang, "btn_po_announce"), p + "an")],
             [button(t(lang, "btn_po_list", n=len(scheduled)), p + "pl")],
+            [button(t(lang, "btn_rss"), p + "rs"), button(t(lang, "btn_suggest"), p + "sg")],
             [button(t(lang, "btn_back"), p + "m")],
         ]
         return "\n".join(lines), InlineKeyboardMarkup(rows)
 
     def _status(self, post, lang: str) -> str:
+        if post.status == "scheduled" and post.repeat:
+            return t(lang, "po_status_repeat", date=when(post.send_at), every=t(lang, f"po_repeat_{post.repeat}"))
         if post.status == "scheduled":
             return t(lang, "po_status_scheduled", date=when(post.send_at))
         if post.status == "sent":
@@ -362,6 +391,8 @@ class Posts:
             t(lang, "po_where", targets=t(lang, f"po_t_{post.targets}")),
             t(lang, "po_pin", state=t(lang, "on" if post.pin else "off")),
             t(lang, "po_button", button=post.button_text or t(lang, "po_no_button")),
+            t(lang, "po_repeat", every=self._repeat_label(lang, post.repeat)),
+            t(lang, "po_autodelete", after=self._delete_label(lang, post.delete_after)),
             t(lang, "po_state", status=self._status(post, lang)),
         ]
         both = "channel" in chats and "group" in chats
@@ -383,6 +414,16 @@ class Posts:
             rows.append([button(t(lang, "btn_po_button_del"), f"{p}pbdel:{post.id}")])
         else:
             rows.append([button(t(lang, "btn_po_button_add"), f"{p}pbtn:{post.id}")])
+        if post.status != "template":
+            rows.append(
+                [
+                    button(t(lang, "btn_po_repeat", every=self._repeat_label(lang, post.repeat)), f"{p}prep:{post.id}"),
+                    button(
+                        t(lang, "btn_po_autodelete", after=self._delete_label(lang, post.delete_after)),
+                        f"{p}pdla:{post.id}",
+                    ),
+                ]
+            )
         rows.append([button(t(lang, "btn_po_preview"), f"{p}pprev:{post.id}")])
         if post.status in ("draft", "failed", "scheduled"):
             rows.append([button(t(lang, "btn_po_now"), f"{p}pnow:{post.id}")])
@@ -392,6 +433,18 @@ class Posts:
             rows.append([button(t(lang, "btn_po_schedule"), f"{p}pt:{post.id}")])
         rows.append([button(t(lang, "btn_po_delete"), f"{p}pdel:{post.id}"), button(t(lang, "btn_back"), p + "po")])
         return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def _repeat_label(lang: str, repeat: str) -> str:
+        return t(lang, f"po_repeat_{repeat}") if repeat else t(lang, "off")
+
+    @staticmethod
+    def _delete_label(lang: str, seconds: int) -> str:
+        if not seconds:
+            return t(lang, "off")
+        if seconds < 86400:
+            return t(lang, "fn_d_hours", n=seconds // 3600)
+        return t(lang, "fn_d_days", n=seconds // 86400)
 
     def _time_screen(self, tenant_id: int, lang: str, post_id: int) -> Screen:
         p = f"t{tenant_id}:"
@@ -419,6 +472,8 @@ class Posts:
             label = t(
                 lang, "po_list_line", id=post.id, date=when(post.send_at), targets=t(lang, f"po_t_{post.targets}")
             )
+            if post.repeat:
+                label += f" · {t(lang, 'po_repeat_' + post.repeat)}"
             lines.append(label)
             rows.append([button(label[:60], f"{p}pe:{post.id}")])
         if not scheduled:
