@@ -25,6 +25,12 @@ OWNER_IDS = {int(item) for item in _split(os.getenv("OWNER_IDS", ""))}
 TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Europe/Warsaw"))
 METRICS_PORT = int(os.getenv("METRICS_PORT", "9100"))
 SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "").strip()
+TWITCH_CLIENT_ID = os.getenv("TWITCH_CLIENT_ID", "").strip()
+TWITCH_CLIENT_SECRET = os.getenv("TWITCH_CLIENT_SECRET", "").strip()
+KICK_CLIENT_ID = os.getenv("KICK_CLIENT_ID", "").strip()
+KICK_CLIENT_SECRET = os.getenv("KICK_CLIENT_SECRET", "").strip()
+YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY", "").strip()
+TOKEN_KEY = os.getenv("TOKEN_KEY", "").strip()
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -51,6 +57,14 @@ RAID_LOCK_SECONDS = 600
 REF_TRIAL_BONUS_DAYS = 7
 REF_REWARD_DAYS = 30
 POST_CHECK_SECONDS = 20
+LIVE_CHECK_SECONDS = 60
+OFFLINE_CONFIRMATIONS = 2
+SESSION_RESUME_SECONDS = 900
+SCHEDULE_POST_HOUR = 12
+SCHEDULE_REMIND_MINUTES = 15
+VIP_CHECK_SECONDS = 6 * 3600
+VIP_INVITE_SECONDS = 3600
+STREAM_LINKS_MAX = 4
 POST_BUTTON_MAX = 64
 DIGEST_WEEKDAY = 0
 DIGEST_HOUR = 10
@@ -94,6 +108,16 @@ DEFAULT_SETTINGS = {
     "raid_until": "0",
     "raid_permissions": "",
     "announce_post": "",
+    "auto_announce": "1",
+    "yt_videos": "1",
+    "clips_digest": "1",
+    "schedule_today": "1",
+    "schedule_remind": "1",
+    "stream_links": "[]",
+    "schedule_sent": "[]",
+    "clips_week": "",
+    "live_text": "",
+    "gw_duration": "1d",
 }
 
 DAY = 86400

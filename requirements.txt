@@ -7,3 +7,4 @@ aiosqlite==0.22.1
 alembic==1.20.1
 prometheus-client==0.27.0
 matplotlib==3.11.2
+cryptography==51.0.1

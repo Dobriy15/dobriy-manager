@@ -64,24 +64,15 @@ EDIT_SCREENS = {
     "announce": "an",
     "post_button": "po",
     "post_date": "pl",
+    "pf_twitch": "pf",
+    "pf_youtube": "pf",
+    "pf_kick": "pf",
+    "pf_link": "pf",
+    "live_text": "pf",
+    "sc_add": "sc",
+    "gw_prize": "gw",
 }
-POST_ACTIONS = (
-    "ponew",
-    "anset",
-    "anpub",
-    "ansch",
-    "ptg",
-    "ppin",
-    "pbtn",
-    "pbdel",
-    "pprev",
-    "pnow",
-    "pat",
-    "pdate",
-    "pcan",
-    "pdel",
-)
-POST_SCREENS = ("po", "pe", "pt", "pl", "an")
+EXTRA_TOGGLES = ("auto_announce", "yt_videos", "clips_digest", "schedule_today", "schedule_remind")
 WEEKDAYS = ("wd_mon", "wd_tue", "wd_wed", "wd_thu", "wd_fri", "wd_sat", "wd_sun")
 CHART_DAYS = {"7": 7, "30": 30, "0": 90, "1": 7}
 
@@ -95,6 +86,8 @@ class Panel:
         billing: Billing,
         posts: Posts,
         antiraid: AntiRaid,
+        sections: tuple = (),
+        vip=None,
     ):
         self.repo = repo
         self.tenants = tenants
@@ -102,6 +95,8 @@ class Panel:
         self.billing = billing
         self.posts = posts
         self.antiraid = antiraid
+        self.sections = (posts, *sections)
+        self.vip = vip
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
@@ -111,6 +106,9 @@ class Panel:
         new_user = referrer is not None and not await self.repo.tenants_of(user.id)
         if new_user and await self.repo.add_referral(user.id, referrer):
             logger.info(f"REFERRAL | user_id={user.id} | referrer={referrer}")
+        if payload.startswith("vip") and payload[3:].isdigit() and self.vip is not None:
+            await self.vip.start(update, context, int(payload[3:]))
+            return
         if await self.repo.user_lang(user.id) is None:
             text, keyboard = self._language_screen(await self.tenants.lang_of(user.id, user.language_code), "lang")
         else:
@@ -164,8 +162,9 @@ class Panel:
         self, context: ContextTypes.DEFAULT_TYPE, user_id: int, tenant_id: int, lang: str, action: str
     ) -> tuple[str, str]:
         name, _, arg = action.partition(":")
-        if name in POST_ACTIONS:
-            return await self.posts.apply(context, user_id, tenant_id, lang, action)
+        for section in self.sections:
+            if name in section.ACTIONS:
+                return await section.apply(context, user_id, tenant_id, lang, action)
         if name == "raidoff":
             await self.antiraid.unlock(context.bot, tenant_id)
             return t(lang, "raid_off_done"), "m"
@@ -176,9 +175,10 @@ class Panel:
         if name == "pause":
             running = await self.repo.toggle(tenant_id, "bot_enabled")
             return t(lang, "toast_running" if running else "toast_paused"), "m"
-        if name == "tg" and arg in TOGGLES + ("bot_enabled",):
-            value = await self.repo.toggle(tenant_id, arg)
-            return f"{t(lang, 'tg_' + arg)}: {t(lang, 'on' if value else 'off')}", "set"
+        key, _, back = arg.partition(":")
+        if name == "tg" and key in TOGGLES + EXTRA_TOGGLES + ("bot_enabled",):
+            value = await self.repo.toggle(tenant_id, key)
+            return f"{t(lang, 'tg_' + key)}: {t(lang, 'on' if value else 'off')}", back or "set"
         if name == "delay":
             current = int(await self.repo.setting(tenant_id, "approve_delay"))
             choices = list(APPROVE_DELAY_CHOICES)
@@ -358,8 +358,9 @@ class Panel:
             return await self._subscription_screen(tenant_id, lang)
         if kind == "pay" and arg in PLANS:
             return await self._pay_screen(bot, tenant_id, lang, arg)
-        if kind in POST_SCREENS:
-            return await self.posts.render(bot, tenant_id, lang, screen)
+        for section in self.sections:
+            if kind in section.SCREENS:
+                return await section.render(bot, tenant_id, lang, screen)
         if kind == "st":
             return await self._analytics_screen(tenant_id, lang, arg or "30")
         if kind == "rf":
@@ -410,8 +411,12 @@ class Panel:
         rows += [
             [button(t(lang, "btn_channel"), p + "ch:1"), button(t(lang, "btn_chat"), p + "gr:1")],
             [button(t(lang, "btn_analytics"), p + "st:30"), button(t(lang, "btn_moderation"), p + "md:1")],
-            [button(t(lang, "btn_posts"), p + "po"), button(t(lang, "btn_settings"), p + "set")],
-            [button(t(lang, "btn_pause" if enabled else "btn_resume"), p + "pause")],
+            [button(t(lang, "btn_posts"), p + "po"), button(t(lang, "btn_streams"), p + "pf")],
+            [button(t(lang, "btn_giveaways"), p + "gw"), button(t(lang, "btn_vip"), p + "vp")],
+            [
+                button(t(lang, "btn_settings"), p + "set"),
+                button(t(lang, "btn_pause" if enabled else "btn_resume"), p + "pause"),
+            ],
             [button(t(lang, "btn_subscription"), p + "sub"), button(t(lang, "btn_referral"), p + "rf")],
             [button(t(lang, "btn_connect"), p + "con"), button(t(lang, "btn_language"), p + "ul")],
             [button(t(lang, "btn_refresh"), p + "m")],

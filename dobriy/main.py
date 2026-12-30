@@ -25,14 +25,18 @@ from dobriy.billing import Billing
 from dobriy.captcha import CAPTCHA_PREFIX, Captcha
 from dobriy.config import DATABASE_URL, LOG_PATH, METRICS_PORT, TOKEN, WATCHDOG_FAILURES, WATCHDOG_INTERVAL
 from dobriy.digest import Digest
+from dobriy.giveaways import ENTER_PREFIX, Giveaways
 from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
 from dobriy.owner import OwnerPanel
 from dobriy.panel import Panel
+from dobriy.platforms import Clients, Kick, Twitch, YouTube
 from dobriy.posts import Posts
 from dobriy.profile import publish_profile
 from dobriy.repo import Repo
-from dobriy.tenants import Tenants
+from dobriy.streams import StreamsPanel, StreamWatcher
+from dobriy.tenants import ACTIVE, Tenants
+from dobriy.vip import Vip
 from dobriy.welcome import RULES_PREFIX, GroupWelcome
 
 ALLOWED_UPDATES = [
@@ -105,7 +109,12 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     digest = Digest(repo, tenants)
     posts = Posts(repo, tenants)
     antiraid = AntiRaid(repo, tenants)
-    panel = Panel(repo, tenants, moderator, billing, posts, antiraid)
+    clients = Clients(Twitch(), Kick(), YouTube())
+    watcher = StreamWatcher(repo, tenants, clients)
+    streams = StreamsPanel(repo, tenants, clients)
+    vip = Vip(repo, tenants, clients)
+    giveaways = Giveaways(repo, tenants)
+    panel = Panel(repo, tenants, moderator, billing, posts, antiraid, sections=(streams, vip, giveaways), vip=vip)
     owner = OwnerPanel(repo, tenants, billing)
     background: list[asyncio.Task] = []
 
@@ -122,6 +131,9 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
         background.append(asyncio.create_task(digest.loop(app.bot)))
         background.append(asyncio.create_task(posts.loop(app.bot)))
         background.append(asyncio.create_task(antiraid.loop(app.bot)))
+        background.append(asyncio.create_task(watcher.loop(app.bot)))
+        background.append(asyncio.create_task(vip.loop(app.bot)))
+        background.append(asyncio.create_task(giveaways.loop(app.bot)))
         logger.info(f"Dobriy Manager started | restored {restored} pending approvals")
 
     async def on_shutdown(app: Application) -> None:
@@ -129,6 +141,8 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
             task.cancel()
         await welcome.stop()
         await captcha.stop()
+        await vip.stop()
+        await clients.close()
         saved = await join_requests.stop()
         await repo.close()
         logger.info(f"Dobriy Manager stopped | {saved} pending approvals saved")
@@ -145,13 +159,29 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
 
     private = filters.ChatType.PRIVATE
     app.add_handler(TypeHandler(Update, metrics.count_update), group=-1)
-    app.add_handler(ChatMemberHandler(tenants.handle_bot_status, ChatMemberHandler.MY_CHAT_MEMBER))
+
+    async def bot_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        change = update.my_chat_member
+        user = change.from_user
+        pending = vip.pending_tenant(context.user_data) if user else None
+        added = change.new_chat_member.status in ACTIVE
+        if pending and added and not await repo.chat(change.chat.id) and await tenants.can_manage(user.id, pending):
+            context.user_data.pop("vip_pending", None)
+            await vip.attach(context.bot, user.id, pending, change.chat.id, change.chat.title or "")
+            return
+        await tenants.handle_bot_status(update, context)
+
+    app.add_handler(ChatMemberHandler(bot_status, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatJoinRequestHandler(join_requests.handle_join_request))
     app.add_handler(ChatMemberHandler(join_requests.handle_member_update, ChatMemberHandler.CHAT_MEMBER))
 
     async def private_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await owner.handle_text(update, context) and not await posts.handle_message(update, context):
-            await panel.handle_text(update, context)
+        if await owner.handle_text(update, context):
+            return
+        for section in (posts, streams, giveaways):
+            if await section.handle_message(update, context):
+                return
+        await panel.handle_text(update, context)
 
     async def private_video_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await posts.handle_message(update, context):
@@ -172,7 +202,9 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     app.add_handler(CallbackQueryHandler(welcome.show_rules, pattern=f"^{RULES_PREFIX}"))
     app.add_handler(CallbackQueryHandler(owner.callback, pattern="^o:"))
     app.add_handler(CallbackQueryHandler(captcha.callback, pattern=f"^{CAPTCHA_PREFIX}"))
+    app.add_handler(CallbackQueryHandler(giveaways.enter, pattern=f"^{ENTER_PREFIX}"))
     app.add_handler(CallbackQueryHandler(panel.callback))
+    app.add_handler(MessageHandler(private & filters.StatusUpdate.CHAT_SHARED, vip.handle_chat_shared))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, private_text))
     app.add_handler(MessageHandler(private & filters.VIDEO_NOTE, private_video_note))
     media = filters.PHOTO | filters.VIDEO | filters.ANIMATION | filters.Document.ALL | filters.AUDIO | filters.VOICE
@@ -182,6 +214,7 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
     app.add_handler(ChatMemberHandler(welcome.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=2)
     app.add_handler(ChatMemberHandler(antiraid.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=3)
     app.add_handler(ChatMemberHandler(captcha.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=4)
+    app.add_handler(ChatMemberHandler(vip.handle_member_update, ChatMemberHandler.CHAT_MEMBER), group=5)
     app.add_error_handler(on_error)
     return app
 

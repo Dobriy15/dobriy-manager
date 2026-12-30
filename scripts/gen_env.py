@@ -12,6 +12,7 @@ GENERATED = {
     "AIRFLOW_API_SECRET_KEY": lambda: secrets.token_hex(32),
     "AIRFLOW_JWT_SECRET": lambda: secrets.token_hex(32),
     "GRAFANA_ADMIN_PASSWORD": lambda: secrets.token_urlsafe(18),
+    "TOKEN_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
 }
 
 
@@ -27,6 +28,14 @@ def main() -> None:
             value = GENERATED[key]()
             filled.append(key)
         lines.append(f"{key}{sep}{value}" if sep else line)
+    present = {line.partition("=")[0] for line in lines}
+    for line in (root / ".env.example").read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key not in present:
+            if key in GENERATED and not value.strip():
+                value = GENERATED[key]()
+                filled.append(key)
+            lines.append(f"{key}={value}")
     target.write_text("\n".join(lines) + "\n")
     target.chmod(0o600)
     print(f"{target}: generated {', '.join(filled) or 'nothing, all secrets already set'}", file=sys.stderr)

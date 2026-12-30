@@ -16,6 +16,7 @@ logger = logging.getLogger("dobriy")
 REQUIRED_RIGHTS = {
     "channel": ("can_invite_users",),
     "group": ("can_delete_messages", "can_restrict_members"),
+    "vip": ("can_invite_users", "can_restrict_members"),
 }
 RIGHT_KEYS = {
     "can_invite_users": "right_invite",
@@ -157,5 +158,5 @@ class Tenants:
 
     async def refresh_gauge(self) -> None:
         chats = await self.repo.all_chats()
-        for kind in REQUIRED_RIGHTS:
+        for kind in ("channel", "group"):
             CONNECTED_CHATS.labels(kind).set(sum(1 for ref in chats if ref.kind == kind))

@@ -9,6 +9,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -196,6 +197,98 @@ referrals = Table(
     Column("referrer_id", BigInteger, nullable=False, index=True),
     Column("created_at", Float, nullable=False),
     Column("rewarded_at", Float),
+)
+
+platform_accounts = Table(
+    "platform_accounts",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("platform", String(16), nullable=False),
+    Column("external_id", Text, nullable=False),
+    Column("handle", Text, nullable=False),
+    Column("url", Text, nullable=False),
+    Column("live", Integer, nullable=False, server_default="0"),
+    Column("stream_id", Text),
+    Column("title", Text),
+    Column("game", Text),
+    Column("viewers", Integer, nullable=False, server_default="0"),
+    Column("started_at", Float),
+    Column("offline_checks", Integer, nullable=False, server_default="0"),
+    Column("seen", Text, nullable=False, server_default="[]"),
+    Column("updated_at", Float),
+    UniqueConstraint("tenant_id", "platform", name="uq_platform_accounts_tenant_platform"),
+)
+
+stream_sessions = Table(
+    "stream_sessions",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("started_at", Float, nullable=False, index=True),
+    Column("ended_at", Float),
+    Column("platforms", Text, nullable=False, server_default=""),
+    Column("title", Text),
+    Column("game", Text),
+    Column("peak_viewers", Integer, nullable=False, server_default="0"),
+    Column("channel_message_id", BigInteger),
+    Column("group_message_id", BigInteger),
+    Column("photo", Integer, nullable=False, server_default="0"),
+    Column("vod_url", Text),
+)
+
+schedule = Table(
+    "schedule",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("weekday", Integer, nullable=False),
+    Column("time", String(5), nullable=False),
+    Column("title", Text, nullable=False, server_default=""),
+    Column("source", String(16), nullable=False, server_default="manual"),
+)
+
+vip_members = Table(
+    "vip_members",
+    metadata,
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("twitch_id", Text),
+    Column("twitch_login", Text),
+    Column("access_token", Text),
+    Column("refresh_token", Text),
+    Column("expires_at", Float, nullable=False, server_default="0"),
+    Column("status", String(16), nullable=False, server_default="pending"),
+    Column("checked_at", Float, nullable=False, server_default="0"),
+    Column("failures", Integer, nullable=False, server_default="0"),
+)
+
+giveaways = Table(
+    "giveaways",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("prize", Text, nullable=False),
+    Column("winners", Integer, nullable=False, server_default="1"),
+    Column("ends_at", Float, index=True),
+    Column("require_member", Integer, nullable=False, server_default="1"),
+    Column("require_active", Integer, nullable=False, server_default="0"),
+    Column("status", String(16), nullable=False, server_default="draft"),
+    Column("chat_id", BigInteger),
+    Column("message_id", BigInteger),
+    Column("shown_count", Integer, nullable=False, server_default="0"),
+    Column("result", Text),
+    Column("created_by", BigInteger, nullable=False),
+    Column("created_at", Float, nullable=False),
+)
+
+giveaway_entries = Table(
+    "giveaway_entries",
+    metadata,
+    Column("giveaway_id", Integer, ForeignKey("giveaways.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("name", Text, nullable=False),
+    Column("created_at", Float, nullable=False),
 )
 
 

@@ -32,6 +32,7 @@ STAT_KINDS = (
     "welcome_sent",
     "post_sent",
     "raid",
+    "giveaway",
 )
 
 
@@ -446,6 +447,153 @@ class Repo:
             select(func.count(), func.count(refs.c.rewarded_at)).where(refs.c.referrer_id == referrer_id)
         )
         return int(row[0]), int(row[1])
+
+    async def link_platform(self, tenant_id: int, platform: str, external_id: str, handle: str, url: str) -> None:
+        values = {
+            "external_id": external_id,
+            "handle": handle,
+            "url": url,
+            "live": 0,
+            "stream_id": None,
+            "offline_checks": 0,
+            "seen": "[]",
+            "updated_at": time.time(),
+        }
+        stmt = self._upsert(db.platform_accounts).values(tenant_id=tenant_id, platform=platform, **values)
+        await self._run(stmt.on_conflict_do_update(index_elements=["tenant_id", "platform"], set_=values))
+
+    async def unlink_platform(self, tenant_id: int, platform: str) -> None:
+        accounts = db.platform_accounts
+        await self._run(delete(accounts).where(accounts.c.tenant_id == tenant_id, accounts.c.platform == platform))
+
+    async def platforms_of(self, tenant_id: int) -> list:
+        accounts = db.platform_accounts
+        return await self._all(select(accounts).where(accounts.c.tenant_id == tenant_id).order_by(accounts.c.platform))
+
+    async def platform_accounts(self, platform: str | None = None) -> list:
+        query = select(db.platform_accounts)
+        if platform:
+            query = query.where(db.platform_accounts.c.platform == platform)
+        return await self._all(query)
+
+    async def update_platform(self, account_id: int, **values) -> None:
+        await self._run(update(db.platform_accounts).where(db.platform_accounts.c.id == account_id).values(**values))
+
+    async def open_session(self, tenant_id: int, **values) -> int:
+        async with self.engine.begin() as conn:
+            result = await conn.execute(insert(db.stream_sessions).values(tenant_id=tenant_id, **values))
+            return result.inserted_primary_key[0]
+
+    async def session(self, session_id: int):
+        return await self._one(select(db.stream_sessions).where(db.stream_sessions.c.id == session_id))
+
+    async def update_session(self, session_id: int, **values) -> None:
+        await self._run(update(db.stream_sessions).where(db.stream_sessions.c.id == session_id).values(**values))
+
+    async def latest_session(self, tenant_id: int):
+        sessions = db.stream_sessions
+        query = select(sessions).where(sessions.c.tenant_id == tenant_id).order_by(sessions.c.started_at.desc())
+        return await self._one(query.limit(1))
+
+    async def sessions_of(self, tenant_id: int, limit: int = 10) -> list:
+        sessions = db.stream_sessions
+        query = select(sessions).where(sessions.c.tenant_id == tenant_id).order_by(sessions.c.started_at.desc())
+        return await self._all(query.limit(limit))
+
+    async def joins_between(self, tenant_id: int, start: float, end: float) -> int:
+        log = db.member_log
+        row = await self._one(
+            select(func.count()).where(
+                log.c.tenant_id == tenant_id, log.c.kind == "channel", log.c.joined_at >= start, log.c.joined_at < end
+            )
+        )
+        return int(row[0])
+
+    async def add_schedule(self, tenant_id: int, weekday: int, at: str, title: str, source: str = "manual") -> None:
+        await self._run(
+            insert(db.schedule).values(tenant_id=tenant_id, weekday=weekday, time=at, title=title, source=source)
+        )
+
+    async def schedule_of(self, tenant_id: int) -> list:
+        query = select(db.schedule).where(db.schedule.c.tenant_id == tenant_id)
+        return await self._all(query.order_by(db.schedule.c.weekday, db.schedule.c.time))
+
+    async def delete_schedule(self, tenant_id: int, entry_id: int | None = None, source: str | None = None) -> None:
+        clauses = [db.schedule.c.tenant_id == tenant_id]
+        if entry_id is not None:
+            clauses.append(db.schedule.c.id == entry_id)
+        if source is not None:
+            clauses.append(db.schedule.c.source == source)
+        await self._run(delete(db.schedule).where(*clauses))
+
+    async def vip_member(self, tenant_id: int, user_id: int):
+        vip = db.vip_members
+        return await self._one(select(vip).where(vip.c.tenant_id == tenant_id, vip.c.user_id == user_id))
+
+    async def save_vip(self, tenant_id: int, user_id: int, **values) -> None:
+        stmt = self._upsert(db.vip_members).values(tenant_id=tenant_id, user_id=user_id, **values)
+        await self._run(stmt.on_conflict_do_update(index_elements=["tenant_id", "user_id"], set_=values))
+
+    async def vip_members(self, tenant_id: int | None = None, status: str | None = None) -> list:
+        vip = db.vip_members
+        query = select(vip)
+        if tenant_id is not None:
+            query = query.where(vip.c.tenant_id == tenant_id)
+        if status is not None:
+            query = query.where(vip.c.status == status)
+        return await self._all(query)
+
+    async def add_giveaway(self, **values) -> int:
+        async with self.engine.begin() as conn:
+            result = await conn.execute(insert(db.giveaways).values(created_at=time.time(), **values))
+            return result.inserted_primary_key[0]
+
+    async def giveaway(self, giveaway_id: int):
+        return await self._one(select(db.giveaways).where(db.giveaways.c.id == giveaway_id))
+
+    async def update_giveaway(self, giveaway_id: int, **values) -> None:
+        await self._run(update(db.giveaways).where(db.giveaways.c.id == giveaway_id).values(**values))
+
+    async def giveaways_of(self, tenant_id: int, statuses: tuple[str, ...], limit: int = 10) -> list:
+        gw = db.giveaways
+        query = select(gw).where(gw.c.tenant_id == tenant_id, gw.c.status.in_(statuses))
+        return await self._all(query.order_by(gw.c.id.desc()).limit(limit))
+
+    async def due_giveaways(self, now: float) -> list:
+        gw = db.giveaways
+        return await self._all(select(gw).where(gw.c.status == "active", gw.c.ends_at <= now))
+
+    async def active_giveaways(self) -> list:
+        return await self._all(select(db.giveaways).where(db.giveaways.c.status == "active"))
+
+    async def add_entry(self, giveaway_id: int, user_id: int, name: str) -> bool:
+        entries = db.giveaway_entries
+        exists = await self._one(
+            select(entries.c.user_id).where(entries.c.giveaway_id == giveaway_id, entries.c.user_id == user_id)
+        )
+        if exists:
+            return False
+        await self._run(
+            insert(entries).values(giveaway_id=giveaway_id, user_id=user_id, name=name, created_at=time.time())
+        )
+        return True
+
+    async def entries(self, giveaway_id: int) -> list:
+        entries = db.giveaway_entries
+        return await self._all(select(entries).where(entries.c.giveaway_id == giveaway_id))
+
+    async def entry_count(self, giveaway_id: int) -> int:
+        entries = db.giveaway_entries
+        return int((await self._one(select(func.count()).where(entries.c.giveaway_id == giveaway_id)))[0])
+
+    async def wrote_since(self, tenant_id: int, user_id: int, days: int) -> bool:
+        act = db.activity
+        row = await self._one(
+            select(act.c.user_id)
+            .where(act.c.tenant_id == tenant_id, act.c.user_id == user_id, act.c.day >= since(days))
+            .limit(1)
+        )
+        return row is not None
 
     async def peak_hour(self, tenant_id: int, days: int | None) -> int | None:
         total = func.sum(db.hours.c.count).label("total")

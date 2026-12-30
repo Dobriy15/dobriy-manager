@@ -65,6 +65,25 @@ def friendly_error(lang: str, error: str) -> str:
 
 
 class Posts:
+    ACTIONS = (
+        "ponew",
+        "anset",
+        "anpub",
+        "ansch",
+        "ptg",
+        "ppin",
+        "pbtn",
+        "pbdel",
+        "pprev",
+        "pnow",
+        "pat",
+        "pdate",
+        "pcan",
+        "pdel",
+    )
+    SCREENS = ("po", "pe", "pt", "pl", "an")
+    FIELDS = POST_FIELDS
+
     def __init__(self, repo: Repo, tenants: Tenants):
         self.repo = repo
         self.tenants = tenants
@@ -345,7 +364,8 @@ class Posts:
             t(lang, "po_button", button=post.button_text or t(lang, "po_no_button")),
             t(lang, "po_state", status=self._status(post, lang)),
         ]
-        targets = [code for code in TARGETS if code == "both" and len(chats) == 2 or code in chats]
+        both = "channel" in chats and "group" in chats
+        targets = [code for code in TARGETS if code == "both" and both or code in chats]
         rows = [
             [
                 button(

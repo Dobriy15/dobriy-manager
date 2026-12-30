@@ -14,6 +14,8 @@ os.environ.setdefault("OWNER_IDS", "777")
 os.environ.setdefault("METRICS_PORT", "0")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from cryptography.fernet import Fernet
+from fake_platforms import FakePlatforms, youtube_video
 from telegram import (
     Chat,
     ChatMemberAdministrator,
@@ -29,20 +31,25 @@ from telegram.error import BadRequest, Forbidden
 
 from dobriy import db, migrate
 from dobriy import join_requests as jr_module
+from dobriy import vip as vip_module
 from dobriy.antiraid import AntiRaid
 from dobriy.billing import Billing, parse_payload
 from dobriy.captcha import Captcha
 from dobriy.config import DAY, LANGUAGES, PLANS, TRIAL_DAYS
 from dobriy.digest import Digest
+from dobriy.giveaways import Giveaways
 from dobriy.i18n import _catalogs, t
 from dobriy.join_requests import JoinRequests
 from dobriy.moderation import Moderator
 from dobriy.owner import OwnerPanel
 from dobriy.panel import Panel
+from dobriy.platforms import Clients, Kick, Twitch, Vault, YouTube, parse_kick, parse_twitch, parse_youtube
 from dobriy.posts import Posts, parse_when
 from dobriy.profile import publish_profile
 from dobriy.repo import Repo
+from dobriy.streams import StreamsPanel, StreamWatcher, parse_schedule
 from dobriy.tenants import Tenants
+from dobriy.vip import Vip
 from dobriy.welcome import GroupWelcome
 
 EMOJI_RE = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f]")
@@ -64,11 +71,14 @@ class FakeBot:
         self.forbidden = set()
         self.next_id = 5000
         self.no_post = set()
+        self.outsiders = set()
 
     async def get_chat(self, chat_id):
         return NS(linked_chat_id=self.linked.get(chat_id), title=f"chat{chat_id}", permissions=None)
 
     async def get_chat_member(self, chat_id, user_id):
+        if user_id in self.outsiders:
+            return ChatMemberLeft(User(user_id, "x", False))
         rights = self.rights.get(
             chat_id, {"can_invite_users": True, "can_delete_messages": True, "can_restrict_members": True}
         )
@@ -131,7 +141,7 @@ class FakeBot:
         self.sent.append(NS(chat_id=chat_id, text=text, markup=reply_markup, message_id=self.next_id))
         return NS(message_id=self.next_id)
 
-    async def edit_message_text(self, chat_id, message_id, text, parse_mode=None, reply_markup=None):
+    async def edit_message_text(self, text, chat_id=None, message_id=None, parse_mode=None, reply_markup=None, **kw):
         self.calls.append(("edit", chat_id, message_id, text))
 
     async def approve_chat_join_request(self, chat_id, user_id):
@@ -163,10 +173,31 @@ class FakeBot:
     async def set_chat_permissions(self, chat_id, permissions, use_independent_chat_permissions=None):
         self.calls.append(("perms", chat_id, permissions.can_send_messages))
 
-    async def send_photo(self, chat_id, photo, caption=None):
+    async def send_photo(self, chat_id, photo, caption=None, parse_mode=None, reply_markup=None):
+        if isinstance(photo, str):
+            self.next_id += 1
+            buttons = [b.url for row in reply_markup.inline_keyboard for b in row] if reply_markup else []
+            self.calls.append(("live_photo", chat_id, photo, tuple(buttons)))
+            self.sent.append(NS(chat_id=chat_id, text=caption, markup=reply_markup, message_id=self.next_id))
+            return NS(message_id=self.next_id)
         data = photo.input_file_content
         assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 10000
         self.calls.append(("photo", chat_id, caption))
+
+    async def edit_message_reply_markup(self, chat_id, message_id, reply_markup=None):
+        buttons = [b.url for row in reply_markup.inline_keyboard for b in row] if reply_markup else []
+        self.calls.append(("markup", chat_id, message_id, tuple(buttons)))
+
+    async def edit_message_caption(self, chat_id, message_id, caption=None, parse_mode=None, reply_markup=None):
+        buttons = [b.url for row in reply_markup.inline_keyboard for b in row] if reply_markup else []
+        self.calls.append(("caption", chat_id, message_id, caption, tuple(buttons)))
+
+    async def unpin_chat_message(self, chat_id, message_id=None):
+        self.calls.append(("unpin", chat_id, message_id))
+
+    async def create_chat_invite_link(self, chat_id, expire_date=None, member_limit=None, name=None):
+        self.calls.append(("invite", chat_id, member_limit))
+        return NS(invite_link=f"https://t.me/+invite{chat_id}")
 
 
 def count(bot, kind, *args):
@@ -246,8 +277,8 @@ class Chatter:
         await self.panel.start(self._update("/start"), self.ctx(args))
         return self.screen
 
-    async def post(self, posts, text):
-        await posts.handle_message(self._update(text), self.ctx())
+    async def post(self, section, text):
+        await section.handle_message(self._update(text), self.ctx())
         return self.replies[-1] if self.replies else None
 
     async def send(self, text):
@@ -293,7 +324,18 @@ async def main(url: str) -> None:
     billing = Billing(repo, tenants)
     posts = Posts(repo, tenants)
     antiraid = AntiRaid(repo, tenants)
-    panel = Panel(repo, tenants, moderator, billing, posts, antiraid)
+    fake = FakePlatforms()
+    transport = fake.transport()
+    clients = Clients(
+        Twitch("cid", "secret", transport=transport),
+        Kick("kid", "ksecret", transport=transport),
+        YouTube("ykey", transport=transport),
+    )
+    watcher = StreamWatcher(repo, tenants, clients)
+    streams = StreamsPanel(repo, tenants, clients)
+    vip = Vip(repo, tenants, clients, Vault(Fernet.generate_key().decode()))
+    giveaways = Giveaways(repo, tenants)
+    panel = Panel(repo, tenants, moderator, billing, posts, antiraid, sections=(streams, vip, giveaways), vip=vip)
     owner = OwnerPanel(repo, tenants, billing)
     a, b = Chatter(panel, bot, A), Chatter(panel, bot, B)
 
@@ -533,7 +575,12 @@ async def main(url: str) -> None:
     await check_antiraid(repo, bot, ctx, panel, antiraid, ta)
     await check_referrals(repo, bot, ctx, panel, billing, tenants, ta)
     await check_analytics(repo, bot, panel, ta)
+    await check_streams(repo, bot, panel, streams, watcher, fake, ta)
+    await check_vip(repo, bot, panel, vip, fake, ta)
+    await check_giveaways(repo, bot, panel, giveaways, ta)
+    await clients.close()
 
+    first_giveaway = (await repo.giveaways_of(ta, ("draft", "active", "finished", "canceled")))[-1].id
     first_post = (await repo.posts_of(ta, ("sent", "draft", "scheduled", "failed")))[-1].id
     screens = [
         "sub",
@@ -576,6 +623,19 @@ async def main(url: str) -> None:
         "ask:announce",
         "ask:post_button",
         "ask:post_date",
+        "pf",
+        "sc",
+        "ss",
+        "vp",
+        "gw",
+        f"ge:{first_giveaway}",
+        "ask:pf_twitch",
+        "ask:pf_youtube",
+        "ask:pf_kick",
+        "ask:pf_link",
+        "ask:live_text",
+        "ask:sc_add",
+        "ask:gw_prize",
     ]
     for lang in LANGUAGES:
         for screen in screens:
@@ -985,6 +1045,194 @@ async def check_analytics(repo, bot, panel, ta):
     assert retention["joined"] >= retention["left"] >= retention["left_1d"]
     assert len((await repo.daily(ta, ("join",), 30))["join"]) == 30 and len(await repo.hourly("joins", ta, 30)) == 24
     print("OK analytics: conversion, retention, activation, best hours and days, charts sent as pictures")
+
+
+async def check_streams(repo, bot, panel, streams, watcher, fake, ta):
+    from datetime import datetime
+
+    from dobriy.config import TIMEZONE
+
+    assert parse_twitch("https://www.twitch.tv/Dobriy_15") == "dobriy_15" and parse_twitch("bad name!") is None
+    assert parse_kick("kick.com/dobriy") == "dobriy"
+    assert parse_youtube("https://youtube.com/@dobriy") == ("handle", "dobriy")
+    assert parse_youtube("https://www.youtube.com/channel/UC" + "b" * 22) == ("id", "UC" + "b" * 22)
+    assert parse_schedule("Пн 20:00 Катаем") == (0, "20:00", "Катаем") and parse_schedule("Fri 9:05") == (
+        4,
+        "09:05",
+        "",
+    )
+    assert parse_schedule("Mittwoch 18.30 Talk") == (2, "18:30", "Talk") and parse_schedule("пн 25:00") is None
+
+    a = Chatter(panel, bot, A)
+    text, _ = await a.press(f"t{ta}:pf")
+    assert t("ru", "pf_title") in text
+    await a.press(f"t{ta}:pfask:pf_twitch")
+    assert await a.post(streams, "twitch.tv/missing") == t("ru", "pf_not_found", platform="Twitch")
+    await a.post(streams, "https://twitch.tv/Dobriy")
+    await a.press(f"t{ta}:pfask:pf_kick")
+    await a.post(streams, "kick.com/dobriy")
+    await a.press(f"t{ta}:pfask:pf_youtube")
+    await a.post(streams, "youtube.com/@dobriy")
+    await a.press(f"t{ta}:pfask:pf_link")
+    await a.post(streams, "VK Video | https://live.vkvideo.ru/dobriy")
+    accounts = {acc.platform: acc for acc in await repo.platforms_of(ta)}
+    assert set(accounts) == {"twitch", "kick", "youtube"} and accounts["twitch"].external_id == "tw-dobriy"
+    print("OK platforms: Twitch, Kick and YouTube linked by link or name, unknown channels rejected")
+
+    await watcher.check_live(bot)
+    assert not count(bot, "live_photo", C1)
+    fake.twitch_live["tw-dobriy"] = {"title": "Ranked night", "viewers": 120}
+    await watcher.check_live(bot)
+    photos = [c for c in bot.calls if c[0] == "live_photo"]
+    assert {c[1] for c in photos} == {C1, G1} and "https://twitch.tv/dobriy" in photos[0][3]
+    assert "https://live.vkvideo.ru/dobriy" in photos[0][3] and count(bot, "pin", G1) >= 1
+    session = await repo.latest_session(ta)
+    assert session.platforms == "twitch" and session.channel_message_id and session.ended_at is None
+    fake.kick_live["dobriy"] = {"title": "Ranked night", "viewers": 50}
+    fake.twitch_live["tw-dobriy"]["viewers"] = 300
+    await watcher.check_live(bot)
+    session = await repo.latest_session(ta)
+    assert session.platforms == "twitch,kick" and session.peak_viewers == 300
+    assert any(c[0] == "markup" and "https://kick.com/dobriy" in c[3] for c in bot.calls)
+    assert len([c for c in bot.calls if c[0] == "live_photo"]) == 2
+    del fake.twitch_live["tw-dobriy"]
+    await watcher.check_live(bot)
+    await watcher.check_live(bot)
+    assert (await repo.latest_session(ta)).ended_at is None
+    del fake.kick_live["dobriy"]
+    await watcher.check_live(bot)
+    assert (await repo.latest_session(ta)).ended_at is None
+    fake.archive_created = datetime.fromtimestamp(time.time(), TIMEZONE).isoformat()
+    await watcher.check_live(bot)
+    ended = await repo.latest_session(ta)
+    assert ended.ended_at and ended.vod_url == "https://www.twitch.tv/videos/1"
+    captions = [c for c in bot.calls if c[0] == "caption"]
+    assert len(captions) == 2 and "https://www.twitch.tv/videos/1" in captions[0][4]
+    assert count(bot, "unpin", G1) == 1
+    print("OK live announcement: all live platforms, pinned, merged for multistream, recording link at the end")
+
+    before = len([c for c in bot.calls if c[0] == "live_photo"])
+    fake.youtube_feed = ["new1", "old1", "old2"]
+    fake.youtube_videos["new1"] = youtube_video("new1")
+    await watcher.check_live(bot)
+    uploads = [c for c in bot.calls if c[0] == "live_photo"][before:]
+    assert len(uploads) == 1 and uploads[0][1] == C1 and uploads[0][3] == ("https://www.youtube.com/watch?v=new1",)
+    await watcher.check_live(bot)
+    assert len([c for c in bot.calls if c[0] == "live_photo"]) == before + 1
+    fake.youtube_feed = ["live1", "new1", "old1"]
+    fake.youtube_videos["live1"] = youtube_video("live1", "live", live=True)
+    await watcher.check_live(bot)
+    youtube = next(acc for acc in await repo.platforms_of(ta) if acc.platform == "youtube")
+    assert youtube.live and youtube.stream_id == "live1"
+    fake.youtube_videos["live1"] = youtube_video("live1", "none", live=True)
+    await watcher.check_live(bot)
+    await watcher.check_live(bot)
+    assert (await repo.latest_session(ta)).vod_url == "https://www.youtube.com/watch?v=live1"
+    print("OK YouTube: new videos posted once, live streams detected, the recording becomes the stream link")
+
+    await a.press(f"t{ta}:pfask:sc_add")
+    assert await a.post(streams, "someday") == t("ru", "sc_bad")
+    await a.post(streams, "Пн 20:00 Ranked\nСр 18:30 Chat")
+    monday = datetime(2027, 1, 4, 12, 30, tzinfo=TIMEZONE)
+    before = len(bot.sent)
+    assert await watcher.schedule_notices(bot, monday) == 1
+    assert await watcher.schedule_notices(bot, monday) == 0
+    assert await watcher.schedule_notices(bot, monday.replace(hour=19, minute=50)) == 1
+    assert await watcher.schedule_notices(bot, monday.replace(hour=19, minute=55)) == 0
+    assert all(m.chat_id == C1 for m in bot.sent[before:])
+    fake.segments = [{"start_time": datetime.fromtimestamp(time.time() + 86400, TIMEZONE).isoformat(), "title": "Tw"}]
+    await a.press(f"t{ta}:scimp")
+    assert any(entry.source == "twitch" for entry in await repo.schedule_of(ta))
+    await a.press(f"t{ta}:scpub")
+    assert t("es", "sched_week_title") in bot.sent[-1].text
+    fake.clips = [{"id": "c1", "url": "https://clips.twitch.tv/c1", "title": "Wow", "view_count": 99}]
+    assert await watcher.clips_digest(bot, monday) == 1 and await watcher.clips_digest(bot, monday) == 0
+    assert "https://clips.twitch.tv/c1" in bot.sent[-1].text
+    text, _ = await a.press(f"t{ta}:ss")
+    assert t("ru", "ss_title") in text and "Twitch+Kick" in text
+    print("OK schedule: today post and 15-minute reminder once each, Twitch import, weekly post, clips of the week")
+
+
+async def check_vip(repo, bot, panel, vip, fake, ta):
+    vip_module.POLL_MIN = 0.01
+    text, _ = await panel.render(bot, ta, "ru", "vp")
+    assert t("ru", "vp_no_chat") in text
+    a = Chatter(panel, bot, A)
+    await a.press(f"t{ta}:vpsel")
+    assert vip.pending_tenant(a.user_data) == ta
+    vip_chat = -3001
+    await vip.attach(bot, A, ta, vip_chat, "VIP lounge")
+    assert (await repo.chats_of(ta))["vip"].chat_id == vip_chat
+    text, _ = await panel.render(bot, ta, "ru", "vp")
+    assert f"start=vip{ta}" in text
+    viewer = Chatter(panel, bot, 6001)
+    await viewer.start([f"vip{ta}"])
+    assert "ABCD1234" in viewer.replies[-1]
+    await asyncio.wait_for(asyncio.gather(*vip.waiting.values()), 5)
+    member = await repo.vip_member(ta, 6001)
+    assert member.status == "denied" and member.access_token != "viewer" and member.twitch_id == "viewer-id"
+    fake.subscribers.add("viewer-id")
+    fake.device_polls = 0
+    await viewer.start([f"vip{ta}"])
+    await asyncio.sleep(0)
+    if vip.waiting:
+        await asyncio.wait_for(asyncio.gather(*vip.waiting.values()), 5)
+    assert (await repo.vip_member(ta, 6001)).status == "active"
+    assert ("invite", vip_chat, 1) in bot.calls
+    assert any(m.chat_id == 6001 and m.markup and "invite" in str(m.markup.to_dict()) for m in bot.sent)
+    await vip.handle_member_update(joined(vip_chat, 6001), NS(bot=bot))
+    await vip.handle_member_update(joined(vip_chat, 6002), NS(bot=bot))
+    assert not count(bot, "ban", vip_chat, 6001) and count(bot, "ban", vip_chat, 6002) == 1
+    await repo.save_vip(ta, 6001, checked_at=0, expires_at=0)
+    fake.subscribers.clear()
+    assert await vip.recheck(bot) == 1
+    assert count(bot, "ban", vip_chat, 6001) == 1 and (await repo.vip_member(ta, 6001)).status == "removed"
+    print("OK subscriber chat: Twitch sign-in, sub check, one-time invite, strangers and expired subs removed")
+
+
+async def check_giveaways(repo, bot, panel, giveaways, ta):
+    a = Chatter(panel, bot, A)
+    await a.press(f"t{ta}:gwnew")
+    await a.post(giveaways, "Steam gift card")
+    giveaway = (await repo.giveaways_of(ta, ("draft",)))[0]
+    assert giveaway.require_member == 1
+    await a.press(f"t{ta}:gwwin:{giveaway.id}:3")
+    await a.press(f"t{ta}:gwdur:{giveaway.id}:1h")
+    await a.press(f"t{ta}:gwpub:{giveaway.id}")
+    giveaway = await repo.giveaway(giveaway.id)
+    assert giveaway.status == "active" and giveaway.chat_id == C1 and giveaway.winners == 3
+    assert abs(giveaway.ends_at - time.time() - 3600) < 10
+
+    async def enter(user_id):
+        answers = []
+
+        async def answer(text=None, show_alert=False):
+            answers.append(text)
+
+        query = NS(from_user=User(user_id, f"Fan{user_id}", False), data=f"gwj:{giveaway.id}", answer=answer)
+        await giveaways.enter(NS(callback_query=query), NS(bot=bot))
+        return answers[-1]
+
+    lang = await repo.setting(ta, "lang")
+    assert await enter(7001) == t(lang, "gw_joined") and await enter(7001) == t(lang, "gw_already")
+    await enter(7002)
+    bot.outsiders.add(7003)
+    assert await enter(7003) == t(lang, "gw_need_member")
+    bot.outsiders.add(7002)
+    await giveaways.refresh_counter(bot, giveaway.id, force=True)
+    assert await repo.entry_count(giveaway.id) == 2
+    winners = await giveaways.finish(bot, giveaway.id)
+    assert [w.user_id for w in winners] == [7001] and (await repo.giveaway(giveaway.id)).status == "finished"
+    assert any(m.chat_id == A and "Steam gift card" in m.text for m in bot.sent)
+    assert await enter(7004) == t(lang, "gw_closed")
+    await a.press(f"t{ta}:gwnew")
+    await a.post(giveaways, "Second prize")
+    second = (await repo.giveaways_of(ta, ("draft",)))[0]
+    await a.press(f"t{ta}:gwpub:{second.id}")
+    await a.press(f"t{ta}:gwcan:{second.id}")
+    assert (await repo.giveaway(second.id)).status == "canceled"
+    bot.outsiders.clear()
+    print("OK giveaways: publish with conditions, one entry per person, fair draw with recheck, results and cancel")
 
 
 def check_locales() -> None:
