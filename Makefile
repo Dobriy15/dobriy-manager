@@ -1,10 +1,19 @@
 COMPOSE ?= docker compose
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 PG_URL ?= sqlite+aiosqlite:///data/test.db
 
-.PHONY: help env up down ps logs migrate backup restore lint format test dashboards
+.PHONY: help dev run env up down ps logs migrate backup restore lint format test dashboards
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+
+dev: ## Create .venv and install dependencies for local runs
+	python3 -m venv .venv
+	.venv/bin/pip install -q -r requirements.txt -r requirements-dev.txt
+
+run: ## Run the bot locally on SQLite, needs BOT_TOKEN in .env
+	$(PYTHON) -m dobriy.migrate
+	METRICS_PORT=0 $(PYTHON) -m dobriy
 
 env: ## Create .env with generated secrets
 	python3 scripts/gen_env.py
@@ -34,15 +43,15 @@ restore: ## Restore a dump: make restore FILE=backups/dobriy-....dump
 	$(COMPOSE) start bot
 
 lint: ## Lint and check formatting
-	ruff check .
-	ruff format --check .
+	$(PYTHON) -m ruff check .
+	$(PYTHON) -m ruff format --check .
 
 format: ## Fix lint issues and format
-	ruff check --fix .
-	ruff format .
+	$(PYTHON) -m ruff check --fix .
+	$(PYTHON) -m ruff format .
 
 test: ## Run end-to-end tests, PG_URL selects the database
-	python3 tests/test_dobriy.py "$(PG_URL)"
+	$(PYTHON) tests/test_dobriy.py "$(PG_URL)"
 
 dashboards: ## Regenerate Grafana dashboards
-	python3 infra/grafana/build_dashboards.py
+	$(PYTHON) infra/grafana/build_dashboards.py
