@@ -127,15 +127,28 @@ Python 3.11, [python-telegram-bot](https://python-telegram-bot.org/) 21, SQLAlch
 
 ## Local development
 
+Python 3.11 or newer. The bot runs locally on SQLite, without Docker:
+
 ```bash
-python3.11 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
+make dev
+make env
+```
+
+Put the bot token into `BOT_TOKEN` in `.env` and your Telegram id into `OWNER_IDS`, then:
+
+```bash
+make run
+```
+
+The database is `data/dobriy.db`, the log is `data/bot.log`. Stop the bot with Ctrl+C.
+
+```bash
 make test
 make test PG_URL=postgresql+asyncpg://user:password@localhost/dobriy
 make lint
 ```
 
-The whole stack runs locally too: `make env`, put `BOT_TOKEN` into `.env`, then `make up`. It needs about 4 GB of free memory.
+The whole stack with PostgreSQL, Airflow and Grafana runs locally with Docker: `make up`. It needs about 4 GB of free memory.
 
 ## Configuration
 
