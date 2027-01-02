@@ -703,6 +703,8 @@ class Panel:
     def _access_line(access, lang: str) -> str:
         if access.kind == "owner":
             return t(lang, "access_owner")
+        if access.kind == "free":
+            return t(lang, "access_free")
         if not access.active:
             return t(lang, "access_expired", date=date_text(access.until))
         key = "access_trial" if access.kind == "trial" else "access_paid"
@@ -726,7 +728,7 @@ class Panel:
             t(lang, "sub_hint"),
         ]
         rows = []
-        if access.kind != "owner":
+        if access.kind not in ("owner", "free"):
             if not access.recurring:
                 rows.append([button(t(lang, "btn_buy_m1", stars=stars(PLANS["m1"]["stars"])), p + "pay:m1")])
             rows.append(

@@ -35,7 +35,7 @@ from dobriy import join_requests as jr_module
 from dobriy import vip as vip_module
 from dobriy.antiraid import AntiRaid
 from dobriy.audience import Audience
-from dobriy.billing import Billing, parse_payload
+from dobriy.billing import Billing, date_text, parse_payload
 from dobriy.captcha import Captcha
 from dobriy.config import DAY, LANGUAGES, PLANS, TRIAL_DAYS
 from dobriy.digest import Digest
@@ -732,7 +732,7 @@ async def main(url: str) -> None:
             )
     print(f"OK {len(screens)} panel screens render in all {len(LANGUAGES)} languages, no emoji, within Telegram limits")
 
-    owner_screens = ["h", "cl:1", f"c:{ta}", "py:1", "bcask"]
+    owner_screens = ["h", "cl:1", f"c:{ta}", "py:1", "bcask", "fr", "frask"]
     for lang in LANGUAGES:
         for screen in owner_screens:
             text, kb = await owner.render(lang, screen)
@@ -886,6 +886,56 @@ async def check_billing(repo, bot, ctx, panel, joins, billing, owner, ta, tb):
     await repo.update_tenant(tb, paid_until=time.time() - 60)
     await billing.send_reminders(bot)
     assert len([s for s in bot.sent[sent_before:] if s.chat_id == B]) == 2
+    blang = await billing.tenants.lang_of(B)
+
+    async def remind(**values):
+        await repo.update_tenant(tb, **values)
+        before = len(bot.sent)
+        await billing.send_reminders(bot)
+        return [s for s in bot.sent[before:] if s.chat_id == B]
+
+    now = time.time()
+    for until, key in (
+        (now + 2 * DAY, "remind_trial_3"),
+        (now + 20 * 3600, "remind_trial_1"),
+        (now - 60, "remind_trial_end"),
+        (now - 4 * DAY, "remind_trial_after"),
+    ):
+        got = await remind(paid_until=0, trial_until=until)
+        assert [m.text for m in got] == [t(blang, key, title="Title -2001", date=date_text(until))], key
+        assert got[0].markup.inline_keyboard[0][0].text == t(blang, "btn_pay_now")
+    assert await remind(paid_until=0, trial_until=now - 4 * DAY) == []
+    until = now - 5 * DAY
+    got = await remind(paid_until=until, trial_until=0)
+    assert [m.text for m in got] == [t(blang, "remind_after", title="Title -2001", date=date_text(until))]
+    print("OK trial reminders: 3 days and 1 day before, at the end and 3 days after, with a Subscribe button")
+
+    await boss.press("o:fr")
+    assert t("en", "own_free_title") in boss.screen[0]
+    await boss.press("o:fradd")
+    await boss.send("someone")
+    assert boss.replies[-1] == t("en", "own_free_bad")
+    await boss.send(f"{B} friend of the channel")
+    assert (await repo.access(tb)).kind == "free" and await repo.running(tb)
+    assert any(m.chat_id == B and m.text == t(blang, "free_granted") for m in bot.sent)
+    assert "friend of the channel" in boss.replies[-1]
+    assert await remind(paid_until=0, trial_until=now - 60, notice="") == []
+    b_user = Chatter(panel, bot, B)
+    await b_user.press(f"t{tb}:sub")
+    assert t(blang, "access_free") in b_user.screen[0] and not any(
+        "pay:" in (b.callback_data or "") for b in b_user.buttons()
+    )
+    text, _ = await boss.press("o:h")
+    assert t("en", "own_free_count", n=1) in text
+    await boss.press(f"o:frt:{tb}")
+    assert (await repo.access(tb)).kind == "trial" and not await repo.running(tb)
+    assert any(m.chat_id == B and m.text == t(blang, "free_revoked") for m in bot.sent)
+    await boss.press(f"o:frt:{tb}")
+    assert (await repo.access(tb)).kind == "free"
+    await boss.press(f"o:frdel:{B}")
+    assert (await repo.access(tb)).kind == "trial" and not await repo.free_users()
+    print("OK free access: owner adds a Telegram ID or toggles a client, no payments or reminders for them")
+
     await repo.update_tenant(ta, paid_until=time.time() + 365 * DAY)
     await repo.update_tenant(tb, paid_until=time.time() + 365 * DAY, notice="")
     print("OK reminders: 3 days before, at the end, each only once")

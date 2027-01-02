@@ -76,6 +76,23 @@ class OwnerPanel:
             if error:
                 return t(lang, "own_refund_failed", error=error), "py:1"
             return t(lang, "own_refund_done", id=arg), "py:1"
+        if name == "fradd":
+            context.user_data["owner_await"] = "free"
+            return "", "frask"
+        if name == "frdel" and arg.isdigit():
+            if await self.repo.remove_free(int(arg)):
+                await self._tell(context.bot, int(arg), "free_revoked")
+            return t(lang, "own_free_removed"), "fr"
+        if name == "frt" and arg.isdigit():
+            row = await self.repo.tenant(int(arg))
+            if row is not None:
+                if row.owner_id in await self.repo.free_ids():
+                    await self.repo.remove_free(row.owner_id)
+                    await self._tell(context.bot, row.owner_id, "free_revoked")
+                    return t(lang, "own_free_removed"), f"c:{row.id}"
+                await self.repo.add_free(row.owner_id, f"#{row.id}", user_id)
+                await self._tell(context.bot, row.owner_id, "free_granted")
+                return t(lang, "own_free_added"), f"c:{row.id}"
         if name == "bc":
             context.user_data["owner_await"] = "broadcast"
             return "", "bcask"
@@ -93,9 +110,36 @@ class OwnerPanel:
             return "", "h"
         return "", action
 
+    async def _tell(self, bot: Bot, user_id: int, key: str) -> None:
+        lang = await self.tenants.lang_of(user_id)
+        with contextlib.suppress(TelegramError):
+            await bot.send_message(user_id, t(lang, key))
+
+    async def _add_free(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user_id = update.effective_user.id
+        lang = await self.tenants.lang_of(user_id)
+        target, _, note = (update.message.text or "").strip().partition(" ")
+        target = target.strip()
+        if not target.isdigit() or not 0 < int(target) < 10**13:
+            await update.message.reply_text(t(lang, "own_free_bad"))
+            return
+        context.user_data.pop("owner_await", None)
+        await self.repo.add_free(int(target), " ".join(note.split())[:64], user_id)
+        await self._tell(context.bot, int(target), "free_granted")
+        logger.info(f"FREE ACCESS | user_id={target} | by={user_id}")
+        text, keyboard = await self.render(lang, "fr")
+        await update.message.reply_text(
+            f"{t(lang, 'own_free_added')}\n\n{text}", parse_mode=ParseMode.HTML, reply_markup=keyboard
+        )
+
     async def handle_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         user_id = update.effective_user.id
-        if not self.allowed(user_id) or context.user_data.get("owner_await") != "broadcast":
+        if not self.allowed(user_id):
+            return False
+        if context.user_data.get("owner_await") == "free":
+            await self._add_free(update, context)
+            return True
+        if context.user_data.get("owner_await") != "broadcast":
             return False
         text = (update.message.text or "").strip()
         if not text:
@@ -146,20 +190,43 @@ class OwnerPanel:
             return await self._payments(lang, int(arg) if arg.isdigit() else 1)
         if name == "rf" and arg.isdigit():
             return await self._refund_confirm(lang, int(arg))
+        if name == "fr":
+            return await self._free(lang)
+        if name == "frask":
+            return t(lang, "own_free_ask"), InlineKeyboardMarkup([[button(t(lang, "btn_cancel"), "o:fr")]])
         if name == "bcask":
             n = len(await self._recipients())
             return t(lang, "own_broadcast_ask", n=n), InlineKeyboardMarkup([[button(t(lang, "btn_cancel"), "o:bcn")]])
         return await self._home(lang)
 
+    async def _free(self, lang: str) -> Screen:
+        lines = [t(lang, "own_free_title"), "", t(lang, "own_free_intro"), ""]
+        rows = []
+        owned = {row.owner_id: row for row in await self.repo.all_tenants()}
+        for item in await self.repo.free_users():
+            tenant = owned.get(item.user_id)
+            channel = await self.billing.channel_title(tenant.id, lang) if tenant else t(lang, "own_free_no_channel")
+            note = f" · {escape(item.note)}" if item.note else ""
+            lines.append(f'<a href="tg://user?id={item.user_id}">{item.user_id}</a>{note} · {escape(channel)}')
+            rows.append([button(t(lang, "btn_own_free_remove", id=item.user_id), f"o:frdel:{item.user_id}")])
+        if len(lines) == 4:
+            lines.append(t(lang, "own_none"))
+        rows.append([button(t(lang, "btn_own_free_add"), "o:fradd")])
+        rows.append([button(t(lang, "btn_back"), "o:h")])
+        return "\n".join(lines), InlineKeyboardMarkup(rows)
+
     async def _home(self, lang: str) -> Screen:
-        counts = {"total": 0, "connected": 0, "trial": 0, "paid": 0, "renew": 0, "expired": 0}
+        counts = {"total": 0, "connected": 0, "trial": 0, "paid": 0, "renew": 0, "expired": 0, "free": 0}
         for row in await self.repo.all_tenants():
             counts["total"] += 1
             if not await self.repo.chats_of(row.id):
                 continue
             counts["connected"] += 1
-            access = Repo._make_access(row)
+            access = await self.repo.make_access(row)
             if access.kind == "owner":
+                continue
+            if access.kind == "free":
+                counts["free"] += 1
                 continue
             if not access.active:
                 counts["expired"] += 1
@@ -189,10 +256,11 @@ class OwnerPanel:
             t(lang, "own_payments_count", n=month_count),
             t(lang, "own_revenue_usd", usd=f"{total * STAR_USD:,.0f}".replace(",", " ")),
             t(lang, "own_referrals", invited=invited, paid=rewarded),
+            t(lang, "own_free_count", n=counts["free"]),
         ]
         rows = [
             [button(t(lang, "btn_own_clients"), "o:cl:1"), button(t(lang, "btn_own_payments"), "o:py:1")],
-            [button(t(lang, "btn_own_broadcast"), "o:bc")],
+            [button(t(lang, "btn_own_free"), "o:fr"), button(t(lang, "btn_own_broadcast"), "o:bc")],
             [button(t(lang, "btn_refresh"), "o:h")],
         ]
         return "\n".join(lines), InlineKeyboardMarkup(rows)
@@ -200,6 +268,8 @@ class OwnerPanel:
     def _status(self, lang: str, access) -> str:
         if access.kind == "owner":
             return t(lang, "st_owner")
+        if access.kind == "free":
+            return t(lang, "st_free")
         if not access.active:
             return t(lang, "st_expired")
         if access.recurring:
@@ -213,7 +283,7 @@ class OwnerPanel:
         rows = []
         for row in chunk:
             title = await self.billing.channel_title(row.id, lang)
-            status = self._status(lang, Repo._make_access(row))
+            status = self._status(lang, await self.repo.make_access(row))
             rows.append([button(f"#{row.id} {title[:28]} · {status}", f"o:c:{row.id}")])
         nav = []
         if page > 1:
@@ -247,7 +317,8 @@ class OwnerPanel:
             t(lang, "con_group", title=escape(chats["group"].title) if "group" in chats else none),
             t(lang, "own_client_since", date=date_text(row.created_at)),
             "",
-            f"{self._status(lang, access)}" + ("" if access.kind == "owner" else f" · {date_text(access.until)}"),
+            f"{self._status(lang, access)}"
+            + ("" if access.kind in ("owner", "free") else f" · {date_text(access.until)}"),
             t(
                 lang,
                 "own_client_paid",
@@ -262,8 +333,10 @@ class OwnerPanel:
                 messages=period["grp_msg"],
             ),
         ]
+        free_key = "btn_own_free_off" if access.kind == "free" else "btn_own_free_on"
         rows = [
             [button(t(lang, "btn_own_gift", days=days), f"o:g:{tenant_id}:{days}") for days in GIFT_DAYS],
+            [button(t(lang, free_key), f"o:frt:{tenant_id}")],
             [button(t(lang, "btn_open_panel"), f"t{tenant_id}:m")],
             [button(t(lang, "btn_back"), "o:cl:1")],
         ]

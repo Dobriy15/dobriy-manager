@@ -51,7 +51,7 @@ class Access:
 
     @property
     def active(self) -> bool:
-        return self.kind == "owner" or self.until > time.time()
+        return self.kind in ("owner", "free") or self.until > time.time()
 
     @property
     def days_left(self) -> int:
@@ -82,6 +82,7 @@ class Repo:
         self._tenant_chats: dict[int, dict[str, ChatRef]] = {}
         self._settings: dict[int, dict[str, str]] = {}
         self._access: dict[int, Access] = {}
+        self._free_ids: set[int] | None = None
 
     async def close(self) -> None:
         await self.engine.dispose()
@@ -145,13 +146,34 @@ class Repo:
             row = await self.tenant(tenant_id)
             if row is None:
                 return Access("expired", 0.0)
-            self._access[tenant_id] = self._make_access(row)
+            self._access[tenant_id] = await self.make_access(row)
         return self._access[tenant_id]
 
-    @staticmethod
-    def _make_access(row) -> Access:
+    async def free_ids(self) -> set[int]:
+        if self._free_ids is None:
+            self._free_ids = {row.user_id for row in await self._all(select(db.free_users.c.user_id))}
+        return self._free_ids
+
+    async def free_users(self) -> list:
+        return await self._all(select(db.free_users).order_by(db.free_users.c.added_at))
+
+    async def add_free(self, user_id: int, note: str, added_by: int) -> None:
+        stmt = self._upsert(db.free_users).values(user_id=user_id, note=note, added_by=added_by, added_at=time.time())
+        await self._run(stmt.on_conflict_do_update(index_elements=["user_id"], set_={"note": note}))
+        self._free_ids = None
+        self._access.clear()
+
+    async def remove_free(self, user_id: int) -> bool:
+        removed = await self._run(delete(db.free_users).where(db.free_users.c.user_id == user_id))
+        self._free_ids = None
+        self._access.clear()
+        return bool(removed)
+
+    async def make_access(self, row) -> Access:
         if row.owner_id in OWNER_IDS:
             return Access("owner", float("inf"))
+        if row.owner_id in await self.free_ids():
+            return Access("free", float("inf"))
         recurring = bool(row.sub_charge_id) and not row.sub_canceled
         common = {"recurring": recurring, "sub_user_id": row.sub_user_id, "sub_charge_id": row.sub_charge_id}
         if row.paid_until >= row.trial_until and row.paid_until > 0:

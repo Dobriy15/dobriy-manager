@@ -411,6 +411,15 @@ team = Table(
     Column("added_at", Float, nullable=False),
 )
 
+free_users = Table(
+    "free_users",
+    metadata,
+    Column("user_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("note", Text, nullable=False, server_default=""),
+    Column("added_by", BigInteger, nullable=False),
+    Column("added_at", Float, nullable=False),
+)
+
 
 def make_engine(url: str) -> AsyncEngine:
     return create_async_engine(url, pool_pre_ping=True)

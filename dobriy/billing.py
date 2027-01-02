@@ -11,6 +11,7 @@ from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from dobriy.config import (
+    AFTER_END_DAYS,
     DAY,
     OWNER_IDS,
     PLANS,
@@ -241,7 +242,7 @@ class Billing:
     async def _notify(self, bot: Bot, user_id: int, tenant_id: int, key: str, **values) -> bool:
         lang = await self.tenants.lang_of(user_id)
         keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(t(lang, "btn_subscription"), callback_data=f"t{tenant_id}:sub")]]
+            [[InlineKeyboardButton(t(lang, "btn_pay_now"), callback_data=f"t{tenant_id}:sub")]]
         )
         try:
             await bot.send_message(user_id, t(lang, key, **values), parse_mode=ParseMode.HTML, reply_markup=keyboard)
@@ -255,10 +256,12 @@ class Billing:
     @staticmethod
     def stage(access: Access, now: float) -> str | None:
         left = access.until - now
-        if access.kind == "owner":
+        if access.kind in ("owner", "free"):
             return None
+        if left <= -AFTER_END_DAYS * DAY:
+            return "after" if left > -30 * DAY else None
         if left <= 0:
-            return "end" if left > -30 * DAY else None
+            return "end"
         if access.recurring:
             return None
         for days in sorted(REMIND_DAYS):
@@ -272,7 +275,7 @@ class Billing:
         for row in await self.repo.all_tenants():
             if row.owner_id in OWNER_IDS or not await self.repo.chats_of(row.id):
                 continue
-            access = Repo._make_access(row)
+            access = await self.repo.make_access(row)
             stage = self.stage(access, now)
             if stage is None:
                 continue
@@ -281,7 +284,7 @@ class Billing:
                 continue
             lang = await self.tenants.lang_of(row.owner_id)
             title = escape(await self.channel_title(row.id, lang))
-            key = "remind_end_trial" if stage == "end" and access.kind == "trial" else f"remind_{stage}"
+            key = f"remind_trial_{stage}" if access.kind == "trial" else f"remind_{stage}"
             if await self._notify(bot, row.owner_id, row.id, key, title=title, date=date_text(access.until)):
                 sent += 1
             await self.repo.update_tenant(row.id, notice=notice)

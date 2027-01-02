@@ -50,7 +50,8 @@ Telegram bot for any channel owner: bloggers and creators, businesses and shops,
 - Plans: 1 month for 1 580 Stars as a Telegram Stars subscription that renews every 30 days; 6 months for 8 050 Stars and 12 months for 14 200 Stars as one payment. One subscription covers one channel and its chat.
 - The owner turns auto-renewal off and on from the bot. Buying a long plan turns an active auto-renewal off automatically; paid days add up.
 - Without an active subscription the bot behaves as paused: join requests wait for manual review and the chat is not moderated. Settings and statistics are kept.
-- Reminders 3 days and 1 day before the end and when access ends, each sent once.
+- Reminders 3 days and 1 day before the end of the free trial or a paid period, when access ends and 3 days after that, each sent once with a Subscribe button. Trial reminders have their own texts.
+- Free access: the service owner adds Telegram IDs in `/admin` → Free access (or toggles it on a client card). Those people use every feature for all their channels with no trial, payments or reminders, and get a message when access is granted or removed.
 - `/paysupport` and `/terms`, which Telegram requires from bots that accept payments.
 
 ### Referral program

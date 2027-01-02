@@ -156,6 +156,7 @@ PLANS = {
     "m12": {"stars": 14200, "days": 365, "recurring": False},
 }
 REMIND_DAYS = (3, 1)
+AFTER_END_DAYS = 3
 REMIND_INTERVAL = 3600
 STAR_USD = 0.013
 
