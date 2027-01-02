@@ -708,5 +708,13 @@
   "btn_own_free_add": "Per ID hinzufügen",
   "btn_own_free_remove": "Entfernen {id}",
   "btn_own_free_on": "Kostenlosen Zugang geben",
-  "btn_own_free_off": "Kostenlosen Zugang entfernen"
+  "btn_own_free_off": "Kostenlosen Zugang entfernen",
+  "ch_waiting": "Wartende Beitrittsanfragen: {n}",
+  "btn_approve_all": "Alle Anfragen annehmen ({n})",
+  "bulk_started": "Ich nehme {n} Anfragen an, das dauert etwa {minutes} Min. Ich schicke dir das Ergebnis.",
+  "bulk_running": "Die Anfragen werden bereits angenommen, warte auf das Ergebnis",
+  "bulk_none": "Es warten keine Beitrittsanfragen",
+  "bulk_in_progress": "Nehme Anfragen an, verbleibend: {n}",
+  "bulk_done": "Fertig: angenommene Anfragen: {approved}. Bereits zurückgezogen oder von Hand angenommen: {gone}. Fehlgeschlagen: {failed}.",
+  "bulk_no_rights": "Angehalten: Der Bot darf keine Abonnenten zum Kanal hinzufügen. Gib ihm das Recht und tippe erneut auf den Button. Vor dem Stopp angenommen: {approved}."
 }

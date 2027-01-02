@@ -72,6 +72,16 @@ pending = Table(
     Column("approve_at", Float, nullable=False),
 )
 
+waiting = Table(
+    "waiting",
+    metadata,
+    Column("channel_id", BigInteger, primary_key=True),
+    Column("user_id", BigInteger, primary_key=True),
+    Column("tenant_id", Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("username", Text),
+    Column("requested_at", Float, nullable=False),
+)
+
 stopwords = Table(
     "stopwords",
     metadata,

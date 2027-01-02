@@ -154,6 +154,7 @@ def build_application(database_url: str = DATABASE_URL) -> Application:
         team=team,
         audience=audience,
         suggestions=suggestions,
+        joins=join_requests,
     )
     owner = OwnerPanel(repo, tenants, billing)
     background: list[asyncio.Task] = []

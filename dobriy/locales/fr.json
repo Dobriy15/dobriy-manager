@@ -708,5 +708,13 @@
   "btn_own_free_add": "Ajouter par ID",
   "btn_own_free_remove": "Retirer {id}",
   "btn_own_free_on": "Donner l’accès gratuit",
-  "btn_own_free_off": "Retirer l’accès gratuit"
+  "btn_own_free_off": "Retirer l’accès gratuit",
+  "ch_waiting": "Demandes en attente : {n}",
+  "btn_approve_all": "Accepter toutes les demandes ({n})",
+  "bulk_started": "J’accepte {n} demandes, cela prend environ {minutes} min. Je t’enverrai le résultat.",
+  "bulk_running": "Les demandes sont déjà en cours d’acceptation, attends le résultat",
+  "bulk_none": "Aucune demande en attente",
+  "bulk_in_progress": "J’accepte les demandes, restantes : {n}",
+  "bulk_done": "Terminé : demandes acceptées : {approved}. Déjà annulées ou acceptées à la main : {gone}. Échecs : {failed}.",
+  "bulk_no_rights": "Arrêté : le bot n’a pas le droit d’ajouter des abonnés à la chaîne. Donne-lui ce droit et appuie à nouveau sur le bouton. Acceptées avant l’arrêt : {approved}."
 }

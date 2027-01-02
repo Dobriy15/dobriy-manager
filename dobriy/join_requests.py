@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import time
 from datetime import timedelta
@@ -16,6 +17,9 @@ logger = logging.getLogger("dobriy")
 
 ACTIVE_STATUSES = {ChatMember.MEMBER, ChatMember.ADMINISTRATOR, ChatMember.OWNER}
 Key = tuple[int, int]
+BULK_BATCH = 200
+BULK_ATTEMPTS = 3
+BULK_PER_MINUTE = 1200
 
 
 def subscribe_url(bot: Bot, tenant_id: int, link_id: int | None = None) -> str:
@@ -41,6 +45,7 @@ class JoinRequests:
         self.repo = repo
         self.tasks: dict[Key, asyncio.Task] = {}
         self.stops: dict[Key, asyncio.Event] = {}
+        self.bulk: dict[int, asyncio.Task] = {}
 
     async def handle_join_request(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         request = update.chat_join_request
@@ -56,6 +61,7 @@ class JoinRequests:
             await self.repo.link_requested(link_id, tenant_id, user.id)
         logger.info(f"JOIN REQUEST | tenant={tenant_id} | user_id={user.id} | @{user.username}")
         if not await self.repo.running(tenant_id):
+            await self.repo.add_waiting(chat.chat_id, user.id, tenant_id, user.username)
             return
 
         key = (chat.chat_id, user.id)
@@ -66,6 +72,8 @@ class JoinRequests:
         if await self.repo.enabled(tenant_id, "auto_approve"):
             delay = int(await self.repo.setting(tenant_id, "approve_delay"))
             await self.schedule(context.bot, key, tenant_id, user.username, time.time() + delay)
+        else:
+            await self.repo.add_waiting(chat.chat_id, user.id, tenant_id, user.username)
         if await self.repo.enabled(tenant_id, "welcome"):
             await self._send_welcome(context.bot, tenant_id, user.id, link_id)
 
@@ -82,6 +90,7 @@ class JoinRequests:
             await self.repo.member_joined(chat.tenant_id, "channel", key[1])
             link_id = await link_id_of(self.repo, chat.tenant_id, getattr(member, "invite_link", None))
             await self.repo.link_joined(chat.tenant_id, key[1], link_id)
+            await self.repo.remove_waiting(*key)
             if key in self.tasks:
                 await self.cancel(key)
         elif was_member and not is_member:
@@ -120,7 +129,64 @@ class JoinRequests:
             await self.schedule(bot, (channel_id, user_id), tenant_id, username, approve_at, save=False)
         return len(rows)
 
+    def bulk_running(self, tenant_id: int) -> bool:
+        task = self.bulk.get(tenant_id)
+        return task is not None and not task.done()
+
+    async def approve_all(self, bot: Bot, tenant_id: int, user_id: int) -> int:
+        if self.bulk_running(tenant_id):
+            return -1
+        count = await self.repo.waiting_count(tenant_id)
+        if count:
+            task = asyncio.create_task(self._approve_all(bot, tenant_id, user_id))
+            self.bulk[tenant_id] = task
+            task.add_done_callback(lambda finished: self.bulk.pop(tenant_id, None))
+        return count
+
+    async def _approve_one(self, bot: Bot, channel_id: int, user_id: int) -> str:
+        for _ in range(BULK_ATTEMPTS):
+            try:
+                await bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
+                return "approved"
+            except RetryAfter as e:
+                wait = e.retry_after.total_seconds() if isinstance(e.retry_after, timedelta) else e.retry_after
+                await asyncio.sleep(wait + 1)
+            except BadRequest:
+                return "gone"
+            except Forbidden:
+                return "forbidden"
+            except NetworkError:
+                await asyncio.sleep(APPROVE_RETRY_SECONDS)
+            except TelegramError as e:
+                logger.info(f"Bulk approve of {user_id} in {channel_id} failed: {e}")
+                return "failed"
+        return "failed"
+
+    async def _approve_all(self, bot: Bot, tenant_id: int, owner_id: int) -> None:
+        counts = {"approved": 0, "gone": 0, "failed": 0}
+        forbidden = False
+        while not forbidden:
+            batch = await self.repo.waiting_batch(tenant_id, BULK_BATCH)
+            if not batch:
+                break
+            for channel_id, user_id in batch:
+                result = await self._approve_one(bot, channel_id, user_id)
+                if result == "forbidden":
+                    forbidden = True
+                    break
+                counts[result] += 1
+                if result == "approved":
+                    await self.repo.incr(tenant_id, "approved")
+                await self.repo.remove_waiting(channel_id, user_id)
+        logger.info(f"BULK APPROVE | tenant={tenant_id} | {counts} | forbidden={forbidden}")
+        lang = await self.repo.user_lang(owner_id) or "en"
+        key = "bulk_no_rights" if forbidden else "bulk_done"
+        with contextlib.suppress(TelegramError):
+            await bot.send_message(owner_id, t(lang, key, **counts))
+
     async def stop(self) -> int:
+        for task in self.bulk.values():
+            task.cancel()
         running = [task for task in self.tasks.values() if not task.done()]
         for task in running:
             task.cancel()
@@ -135,6 +201,7 @@ class JoinRequests:
             return
         if not (await self.repo.running(tenant_id) and await self.repo.enabled(tenant_id, "auto_approve")):
             await self.repo.remove_pending(*key)
+            await self.repo.add_waiting(channel_id, user_id, tenant_id, username)
             return
 
         for attempt in range(1, APPROVE_ATTEMPTS + 1):

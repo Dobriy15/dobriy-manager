@@ -708,5 +708,13 @@
   "btn_own_free_add": "Añadir por ID",
   "btn_own_free_remove": "Quitar {id}",
   "btn_own_free_on": "Dar acceso gratis",
-  "btn_own_free_off": "Quitar acceso gratis"
+  "btn_own_free_off": "Quitar acceso gratis",
+  "ch_waiting": "Solicitudes en espera: {n}",
+  "btn_approve_all": "Aprobar todas las solicitudes ({n})",
+  "bulk_started": "Aprobando {n} solicitudes, tardará unos {minutes} min. Te enviaré el resultado.",
+  "bulk_running": "Ya se están aprobando las solicitudes, espera el resultado",
+  "bulk_none": "No hay solicitudes en espera",
+  "bulk_in_progress": "Aprobando solicitudes, quedan: {n}",
+  "bulk_done": "Listo: solicitudes aprobadas: {approved}. Ya canceladas o aprobadas a mano: {gone}. Fallidas: {failed}.",
+  "bulk_no_rights": "Me detuve: el bot no tiene permiso para añadir suscriptores al canal. Da el permiso y pulsa el botón otra vez. Aprobadas antes de parar: {approved}."
 }

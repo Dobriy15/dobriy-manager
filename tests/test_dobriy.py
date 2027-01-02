@@ -80,6 +80,7 @@ class FakeBot:
         self.next_id = 5000
         self.no_post = set()
         self.outsiders = set()
+        self.gone = set()
 
     async def get_chat(self, chat_id):
         return NS(linked_chat_id=self.linked.get(chat_id), title=f"chat{chat_id}", permissions=None)
@@ -153,6 +154,8 @@ class FakeBot:
         self.calls.append(("edit", chat_id, message_id, text))
 
     async def approve_chat_join_request(self, chat_id, user_id):
+        if user_id in self.gone:
+            raise BadRequest("HIDE_REQUESTER_MISSING")
         self.calls.append(("approve", chat_id, user_id))
 
     async def create_invoice_link(self, title, description, payload, currency, prices, subscription_period=None):
@@ -377,6 +380,7 @@ async def main(url: str) -> None:
         team=team,
         audience=audience,
         suggestions=suggestions,
+        joins=joins,
     )
     owner = OwnerPanel(repo, tenants, billing)
     a, b = Chatter(panel, bot, A), Chatter(panel, bot, B)
@@ -637,6 +641,7 @@ async def main(url: str) -> None:
     await check_feeds(repo, bot, panel, feeds, news, ta)
     await check_team(repo, bot, panel, team, ta)
     await check_repeat_posts(repo, bot, panel, posts, ta)
+    await check_bulk_approve(repo, bot, ctx, panel, joins, ta)
     await clients.close()
     await feeds.close()
 
@@ -1645,6 +1650,44 @@ async def check_repeat_posts(repo, bot, panel, posts, ta):
     await a.press(f"t{ta}:pcan:{post.id}")
     posts.cleaner = None
     print("OK posts repeat daily or weekly and delete themselves after the chosen time")
+
+
+async def check_bulk_approve(repo, bot, ctx, panel, joins, ta):
+    a = Chatter(panel, bot, A)
+    for channel_id, user_id in await repo.waiting_batch(ta, 1000):
+        await repo.remove_waiting(channel_id, user_id)
+    await a.press(f"t{ta}:apall")
+    assert a.answers[-1] == t("ru", "bulk_none")
+
+    async def request(uid):
+        req = NS(chat=NS(id=C1), from_user=NS(id=uid, username=f"u{uid}"), invite_link=None)
+        await joins.handle_join_request(NS(chat_join_request=req), ctx)
+
+    await repo.set_setting(ta, "bot_enabled", "0")
+    for uid in (9501, 9502, 9503):
+        await request(uid)
+    assert await repo.waiting_count(ta) == 3 and not any(c[:3] == ("approve", C1, 9501) for c in bot.calls)
+    await repo.set_setting(ta, "auto_approve", "0")
+    await repo.set_setting(ta, "bot_enabled", "1")
+    await request(9504)
+    await joins.handle_member_update(member_change(C1, 9504, True), ctx)
+    await request(9505)
+    assert await repo.waiting_count(ta) == 4
+    text, _ = await a.press(f"t{ta}:m")
+    assert t("ru", "ch_waiting", n="4") in text and t("ru", "btn_approve_all", n="4") in [b.text for b in a.buttons()]
+    bot.gone.add(9502)
+    await a.press(f"t{ta}:apall")
+    assert a.answers[-1] == t("ru", "bulk_started", n="4", minutes=1)
+    tasks = list(joins.bulk.values())
+    await a.press(f"t{ta}:apall")
+    assert a.answers[-1] == t("ru", "bulk_running")
+    await asyncio.gather(*tasks)
+    approved = {c[2] for c in bot.calls if c[0] == "approve" and c[1] == C1}
+    assert {9501, 9503, 9505} <= approved and 9502 not in approved and await repo.waiting_count(ta) == 0
+    assert bot.sent[-1].chat_id == A and bot.sent[-1].text == t("ru", "bulk_done", approved=3, gone=1, failed=0)
+    bot.gone.clear()
+    await repo.set_setting(ta, "auto_approve", "1")
+    print("OK approve all: requests that arrived while paused or in manual mode are approved with one tap")
 
 
 def check_locales() -> None:

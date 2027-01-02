@@ -669,6 +669,30 @@ class Repo:
         )
         return [tuple(row) for row in rows]
 
+    async def add_waiting(self, channel_id: int, user_id: int, tenant_id: int, username: str | None) -> None:
+        stmt = self._upsert(db.waiting).values(
+            channel_id=channel_id, user_id=user_id, tenant_id=tenant_id, username=username, requested_at=time.time()
+        )
+        await self._run(stmt.on_conflict_do_nothing(index_elements=["channel_id", "user_id"]))
+
+    async def remove_waiting(self, channel_id: int, user_id: int) -> None:
+        await self._run(
+            delete(db.waiting).where(db.waiting.c.channel_id == channel_id, db.waiting.c.user_id == user_id)
+        )
+
+    async def waiting_count(self, tenant_id: int) -> int:
+        query = select(func.count()).select_from(db.waiting).where(db.waiting.c.tenant_id == tenant_id)
+        return int((await self._one(query))[0])
+
+    async def waiting_batch(self, tenant_id: int, limit: int) -> list[tuple[int, int]]:
+        rows = await self._all(
+            select(db.waiting.c.channel_id, db.waiting.c.user_id)
+            .where(db.waiting.c.tenant_id == tenant_id)
+            .order_by(db.waiting.c.requested_at)
+            .limit(limit)
+        )
+        return [(row.channel_id, row.user_id) for row in rows]
+
     async def pending_count(self, tenant_id: int) -> int:
         return (
             await self._one(select(func.count()).select_from(db.pending).where(db.pending.c.tenant_id == tenant_id))

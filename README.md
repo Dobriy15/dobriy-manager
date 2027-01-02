@@ -19,6 +19,7 @@ Telegram bot for any channel owner: bloggers and creators, businesses and shops,
 - **Team**: one-time invite links for editors (posts, broadcasts, funnel, giveaways, sources, suggested posts) and moderators (chat moderation and suggested posts). Subscription, payments, paid access, connection and the team stay with the owner.
 - **Repeating and self-deleting posts**: any scheduled post can repeat every day or every week and delete itself 1 hour to 2 days after publishing.
 - **Join requests**: welcome message in DM (your text, up to 3 link buttons, a video message), automatic approval after a delay you choose (instant to 10 minutes). The approval queue survives restarts.
+- **Approve all with one tap**: join requests that arrive while the bot is paused, the subscription has ended or automatic approval is off are remembered. The main screen shows how many are waiting and an "Approve all requests" button; the bot approves them in the background (about 1 200 a minute) and sends the result. Telegram does not let bots list old requests, so only requests the bot has received are covered: the process must not be down for more than 24 hours, otherwise Telegram drops the queued updates.
 - **Chat moderation** (regular members only, admins are never touched):
   - links, hidden links, `t.me` links, links in captions and buttons, reposts from other channels;
   - stop words (case, punctuation and Latin look-alike letters are handled);

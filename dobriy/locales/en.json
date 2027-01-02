@@ -709,5 +709,13 @@
   "btn_own_free_add": "Add by ID",
   "btn_own_free_remove": "Remove {id}",
   "btn_own_free_on": "Grant free access",
-  "btn_own_free_off": "Remove free access"
+  "btn_own_free_off": "Remove free access",
+  "ch_waiting": "Join requests waiting: {n}",
+  "btn_approve_all": "Approve all requests ({n})",
+  "bulk_started": "Approving {n} requests, this takes about {minutes} min. I will send the result.",
+  "bulk_running": "Requests are already being approved, wait for the result",
+  "bulk_none": "No join requests are waiting",
+  "bulk_in_progress": "Approving requests, left: {n}",
+  "bulk_done": "Done: requests approved: {approved}. Already canceled or approved by hand: {gone}. Failed: {failed}.",
+  "bulk_no_rights": "Stopped: the bot is not allowed to add subscribers to the channel. Grant the right and tap the button again. Approved before stopping: {approved}."
 }

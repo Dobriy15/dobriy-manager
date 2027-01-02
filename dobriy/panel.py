@@ -27,7 +27,7 @@ from dobriy.config import (
     local_now,
 )
 from dobriy.i18n import LANGUAGE_NAMES, t
-from dobriy.join_requests import welcome_text
+from dobriy.join_requests import BULK_PER_MINUTE, welcome_text
 from dobriy.moderation import Moderator
 from dobriy.posts import Posts
 from dobriy.repo import Repo
@@ -112,6 +112,7 @@ PANEL_LEVELS = {
     "vndel": EDITOR,
     "btdel": EDITOR,
     "delay": EDITOR,
+    "apall": EDITOR,
 }
 FIELD_LEVELS = {
     "rules": MODERATOR,
@@ -162,6 +163,7 @@ class Panel:
         team=None,
         audience=None,
         suggestions=None,
+        joins=None,
     ):
         self.repo = repo
         self.tenants = tenants
@@ -174,6 +176,7 @@ class Panel:
         self.team = team
         self.audience = audience
         self.suggestions = suggestions
+        self.joins = joins
         self.levels = dict(PANEL_LEVELS)
         self.field_levels = dict(FIELD_LEVELS)
         for section in self.sections:
@@ -281,6 +284,15 @@ class Panel:
             kind, _, period = arg.partition(":")
             sent = await self.send_chart(context.bot, user_id, tenant_id, lang, kind, period)
             return t(lang, "chart_sent" if sent else "chart_empty"), f"st:{period}"
+        if name == "apall" and self.joins is not None:
+            if not (await self.repo.access(tenant_id)).active:
+                return t(lang, "po_access"), "m"
+            count = await self.joins.approve_all(context.bot, tenant_id, user_id)
+            if count < 0:
+                return t(lang, "bulk_running"), "m"
+            if not count:
+                return t(lang, "bulk_none"), "m"
+            return t(lang, "bulk_started", n=fmt(count), minutes=count // BULK_PER_MINUTE + 1), "m"
         if name == "ctype" and arg in CHANNEL_TYPES:
             await self.repo.set_setting(tenant_id, "channel_type", arg)
             return t(lang, "saved"), "m"
@@ -534,6 +546,13 @@ class Panel:
         ]
         lines += await self._warnings(tenant_id, lang)
         rows = []
+        waiting = await self.repo.waiting_count(tenant_id)
+        if self.joins is not None and self.joins.bulk_running(tenant_id):
+            lines += ["", t(lang, "bulk_in_progress", n=fmt(waiting))]
+        elif waiting:
+            lines += ["", t(lang, "ch_waiting", n=fmt(waiting))]
+            if level >= EDITOR:
+                rows.append([button(t(lang, "btn_approve_all", n=fmt(waiting)), p + "apall")])
         if await raid_active(self.repo, tenant_id):
             lines += ["", t(lang, "raid_active")]
             rows.append([button(t(lang, "btn_raid_off"), p + "raidoff")])
@@ -832,6 +851,7 @@ class Panel:
             t(lang, "ch_approved", n=fmt(s["approved"]), share=percent(s["approved"], s["join"])),
             t(lang, "ch_failed", n=fmt(s["approve_failed"])),
             t(lang, "ch_pending", n=fmt(await self.repo.pending_count(tenant_id))),
+            t(lang, "ch_waiting", n=fmt(await self.repo.waiting_count(tenant_id))),
             t(lang, "ch_left", n=fmt(s["left"])),
             t(lang, "ch_balance", n=("+" if balance > 0 else "") + fmt(balance)),
             t(lang, "ch_welcome_failed", n=fmt(s["welcome_failed"])),

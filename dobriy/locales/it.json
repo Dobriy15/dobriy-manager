@@ -708,5 +708,13 @@
   "btn_own_free_add": "Aggiungi per ID",
   "btn_own_free_remove": "Rimuovi {id}",
   "btn_own_free_on": "Dai accesso gratuito",
-  "btn_own_free_off": "Togli accesso gratuito"
+  "btn_own_free_off": "Togli accesso gratuito",
+  "ch_waiting": "Richieste in attesa: {n}",
+  "btn_approve_all": "Accetta tutte le richieste ({n})",
+  "bulk_started": "Sto accettando {n} richieste, ci vorranno circa {minutes} min. Ti invierò il risultato.",
+  "bulk_running": "Le richieste sono già in fase di accettazione, attendi il risultato",
+  "bulk_none": "Nessuna richiesta in attesa",
+  "bulk_in_progress": "Sto accettando le richieste, rimaste: {n}",
+  "bulk_done": "Fatto: richieste accettate: {approved}. Già annullate o accettate a mano: {gone}. Non riuscite: {failed}.",
+  "bulk_no_rights": "Mi sono fermato: il bot non ha il permesso di aggiungere iscritti al canale. Concedi il permesso e premi di nuovo il pulsante. Accettate prima dello stop: {approved}."
 }
